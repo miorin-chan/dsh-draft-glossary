@@ -1,7 +1,6 @@
 {
   "name": "@miorin/dsh-draft-glossary",
   "version": "0.1.0",
-  "private": true,
   "license": "MIT",
   "description": "Check terminology locally as you type, paste or dictate.",
   "type": "module",
@@ -97,5 +96,17 @@
     "esbuild": "0.28.2",
     "react": "19.3.1",
     "typescript": "5.7.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miorin-chan/dsh-draft-glossary.git"
+  },
+  "homepage": "https://github.com/miorin-chan/dsh-draft-glossary#readme",
+  "bugs": {
+    "url": "https://github.com/miorin-chan/dsh-draft-glossary/issues"
   }
 }
