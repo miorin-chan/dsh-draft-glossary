@@ -5,6 +5,8 @@
     {
       "id": "enabled",
       "control": "switch",
+      "group": "@miorin/dsh-atlas-profile#voice",
+      "keywords": {"en":["glossary","proofreading"],"zh":["术语表","词库","词条","校对","拼写","粘贴"]},
       "title": {
         "de": "Begriffe im Entwurf",
         "en": "Draft glossary",
