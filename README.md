@@ -19,17 +19,17 @@ Disable it in **Plugins** to unload it.
 
 ## Review a draft
 
-Type `check github and typescript`. Hover over `github` to see `GitHub` and its source.
+Type `check github and typescript`. Select the suggestion count to see `GitHub` and its source.
+In the native composer, you can also hover over the highlighted `github`.
 Accept it, ignore just that occurrence, or disable the rule for this workspace.
 Outside a workspace, disabling a rule changes your global preferences.
 
-Select the count in the composer to compare all suggestions in context.
-Only capitalization changes start checked. Choose the occurrences to change, then select **Apply**.
+The preview shows all suggestions in context. Only capitalization changes start checked.
+Choose the occurrences to change, then select **Apply**.
 Closing the preview leaves pending suggestions unapplied.
 In the native composer, a batch spanning lines or reference chips may take multiple Undo steps.
-In plain text editors, open the count to review suggestions.
-Highlighting and hover are available only in the native composer.
-The editor handles undo and checks its length limit before applying a batch.
+In ACP and Sideby Note, check the preview before applying changes.
+Undo may be unavailable in plain text fields.
 
 In **Plugins** > **Draft glossary**, choose a scope to add a spelling or alias, override a rule or enable it again.
 Workspace entries take precedence over global entries, then the base glossary.
