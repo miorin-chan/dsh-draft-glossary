@@ -1,5 +1,4 @@
-# Activates the bundle. The Host half is inert; the Client half ships through
-# package.json `dsh.client` and carries Draft glossary.
+# The Host owns the glossary. The Web client reviews drafts locally.
 - insert:
     - id: dsh-draft-glossary
       name: '@miorin/dsh-draft-glossary'
