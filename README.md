@@ -7,7 +7,7 @@ Review suggestions before applying them.
 
 ## Get started
 
-Use DeepSeek Harness `>=0.3.0-rc.4 <0.3.1-0` with its native composer or a compatible ACP or Sideby Note editor.
+Works with DeepSeek Harness’s native composer as well as compatible ACP and Sideby Note editors.
 No microphone, speech plugin or model is required.
 If an older Qwen or dictation plugin still manages the glossary, disable that version first.
 Draft glossary reads the existing data in place.

@@ -9,8 +9,7 @@ Host 的 `POST /api/draft-glossary` 按会话解析词库（解析与退避边�
 客户端编译词条并在本地匹配。
 草稿不进入请求。
 
-DSH `0.3.0-rc.4` 用两套 UTF-16 坐标表示引用。
-`draft` 展开成剪贴板文字，`insertText` 把每个芯片计为一个位置。
+当前 DSH 用两套 UTF-16 坐标表示引用。`draft` 展开成剪贴板文字，`insertText` 把每个芯片计为一个位置。
 插件只读当前输入栏的 `[data-composer-input]` 节点，按段核对展开文字，将引用和引文排除在匹配与替换之外。
 通过 DOM Range 与 CSS Custom Highlight 标记原文，不插入节点，也不改写选区。
 浏览器缺少高亮或悬停能力时仍可点计数按钮。无法核对投影、出现未知装饰节点或处于命令状态时跳过校对。
@@ -89,8 +88,8 @@ const vocabulary = refs?.vocabulary ?? []
 两类结果都带来源，供调用方排序、去重和按预算取舍。
 
 有会话时由 Host 判定工作区，附带的工作区 ID 必须与会话归属一致。
-`workspaceRegistry` 未命中的会话须经 `sessionPersistence.stat` 确认为有效会话才回落到个人全局；
-在 DSH `0.3.0-rc.4` 中，当前 Host 进程刚创建、尚未落盘的空白会话已受 `stat` 的进程内可见性契约覆盖。
+`workspaceRegistry` 未命中的会话须经 `sessionPersistence.stat` 确认为有效会话才回落到个人全局；在当前 DSH 中，
+当前 Host 进程刚创建、尚未落盘的空白会话已受 `stat` 的进程内可见性契约覆盖。
 两处均未命中（如未知、已关闭未落盘或跨进程尚未落盘的会话）时，原生校对与个人参考均保持保守退避（路由返回 `unavailable`、
 参考返回空），不把归属不明的会话回退到全局层，避免绕过工作区排除、泄露全局随附词或把停用误写入全局。
 独立编辑器用空 `sessionId` 和已注册的 `workspaceId`。
