@@ -56,27 +56,42 @@ Host 验证工作区是否存在。`text` 仅在本地用于匹配，应用前�
 
 ## 可选的个人术语参考
 
-在独立插件的 Host 侧使用 Cordis `serial`。只有用户明确开启参考术语后才请求，每次使用当前会话 ID。
-调用方负责说明这些词条会随文本交给哪个模型。
-以前的开关或词库存在本身都不代表用户同意外发。
+按[产品设计](../DESIGN.md#同一词库两种用途)，独立的口述润色插件在 Host 侧使用 Cordis `serial`。
+只有用户明确开启参考术语后才请求，每次按当前会话取得一次只读快照。
+调用方负责说明会交给哪个模型，并确认授权是否包括原话中没有出现的随附词。
+选词本身不授权外发。
 
 ```ts
+type Source = 'global' | 'workspace'
+interface PersonalReferences {
+  match(text: string): readonly { from: string, to: string, source: Source }[]
+  readonly vocabulary: readonly { text: string, source: Source }[]
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'miorin/draft-glossary/terms'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<readonly { from: string, to: string }[] | undefined>
+    'miorin/draft-glossary/personal-references'(
+      sessionId: string, signal?: AbortSignal, workspaceId?: string,
+    ): Promise<PersonalReferences | undefined>
   }
 }
 
-const terms = await ctx.serial('miorin/draft-glossary/terms', sessionId, signal) ?? []
+const refs = await ctx.serial('miorin/draft-glossary/personal-references', sessionId, signal, workspaceId)
+const matches = refs?.match(transcript) ?? []
+const vocabulary = refs?.vocabulary ?? []
 ```
 
-插件停用、会话不可解析、读取失败或取消时可以没有结果。
-调用方仍应遵循自身的取消信号。每对原写法和首选写法都是用户数据。
-读取结果只包含当前范围内的有效个人词条，工作区同名覆盖全局，跳过基础库、停用项和跨层循环。
-有会话时由 Host 判定工作区，若附带的工作区 ID 与会话归属冲突则不返回词条。
-独立编辑器没有会话时使用 `ctx.serial('miorin/draft-glossary/terms', '', signal, workspaceId)`，工作区须已注册。
-未加入工作区的有效会话或未指定工作区的独立编辑器只取个人全局。
-接口不接受工作区路径，也不接收草稿。
+`match` 在本机同步检查完整转写，不保存转写，不向管理路由传递文本。
+它复用草稿的完整规则、边界和最长匹配，保留基础库、标准写法、停用项和跨层循环对原文的保护。
+匹配完成后只取有修改建议的个人命中。同一规则多次命中仅保留第一次的原文和建议，不在建议上继续匹配。
+`vocabulary` 与转写无关，只含实际可随附的标准写法。
+两类结果都带来源，供调用方排序、去重和按预算取舍。
+
+有会话时由 Host 判定工作区，附带的工作区 ID 必须与会话归属一致。
+独立编辑器用空 `sessionId` 和已注册的 `workspaceId`。
+确认没有工作区时才省略独立编辑器的 `workspaceId`，与未加入工作区的有效会话一样只取个人全局。
+归属未知时调用方跳过查询。插件停用、会话不可解析、工作区冲突、读取失败或取消时可以没有结果。
+调用方仍应遵循自身的取消信号。
 
 ## 存储与管理
 
@@ -86,8 +101,32 @@ const terms = await ctx.serial('miorin/draft-glossary/terms', sessionId, signal)
 手动更新只下载公开数据，整批验证后才提交。
 来源和许可见[第三方声明](../THIRD-PARTY-NOTICES.md)。
 
-`to: null` 遮盖继承项。停用本层自定义词条时可另存 `previous` 以恢复原值。
-客户端管理与完全访问权限下的 `draft_glossary` 工具使用相同的版本检查。
-工具先 `list`，再携带返回的 `version` 执行 `put`、`disable`、`remove`、`base` 或 `update`。
-`remove` 删除本层定义并恢复继承，后两项只支持全局。
-工具不会修改输入框。
+每层最多 1,000 条规则。`to: null` 遮盖继承项。停用本层自定义词条时可另存 `previous` 以恢复原值。
+`selected` 保存本层明确选择的标准写法，个人全局至多 2 个，工作区至多 8 个。
+`excluded` 只用于工作区，最多保存 1,000 个排除的全局写法。
+两字段缺失时按空数组读，旧记录原样保留。
+比较名称时折叠 ASCII 大小写和水平空白，选词时要求与本层目标写法一致。
+停用保留原选择及其名额，恢复后可再次生效。
+删除或改写最后一个对应目标时清除该选择，新写法须另选。
+
+合并规则后，只有本层仍有效的目标才能随附。
+工作区先取，再按全局选择顺序补足 8 个，跳过排除、停用、循环和同名冲突。
+排除只影响全局随附词，不停用匹配规则。
+全局暂时取消一个词后再选回，原工作区排除仍有效。
+
+客户端向 `POST /api/draft-glossary` 发送 JSON，先以 `action: 'list'` 和 `workspaceId`（全局为 `null`）取版本。
+保存时携带当前 `version` 和本层完整 `rules`。
+例如在空工作区登记 `Atlas` 并随附它，可提交以下请求体。
+
+```ts
+const body = { action: 'save', workspaceId, version, rules: [{ from: 'Atlas', to: 'Atlas' }], selected: ['Atlas'] }
+```
+
+`selected`、`excluded` 传数组替换本层名单，传空数组清空，省略则保留仍有关联的偏好。
+管理响应中的 `globalSelected` 列出工作区可管理的全局选择，`vocabulary` 给出合并后的实际名单。
+版本冲突或校验失败时整次拒绝，不写入部分修改。
+
+完全访问权限下的 `draft_glossary` 工具使用相同的存储和版本检查。
+先 `list`，再携带返回的 `version` 执行 `put`、`disable`、`remove`、`base`、`update` 或 `vocabulary`。
+`remove` 删除本层定义并恢复继承，`base` 和 `update` 只支持全局。
+仅按用户明确要求以 `vocabulary` 设置 `selected` 或 `excluded`，工具不修改输入框，也不能授权发送。

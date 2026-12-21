@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mutedRule } from '../lib/glossary.js'
 import { readGlossaryResponse } from '../lib/glossary-client.js'
 import { glossaryLabels, glossaryText } from '../lib/glossary-labels.js'
-import { changeGlossaryRule, glossaryPage, glossaryRows } from '../lib/glossary-panel.js'
+import { changeGlossaryRule, editSelection, glossaryPage, glossaryRows, toggleExclusion } from '../lib/glossary-panel.js'
 
 test('eight locales share the same settings labels and placeholders, including regional fallbacks', () => {
   const templates = (labels: Record<string, string>) => Object.fromEntries(
@@ -29,6 +29,7 @@ test('the manager accepts complete catalogs and rejects malformed layers and dis
   const inherited = [{ from: 'ai模型', to: 'AI模型', source: 'base', mixed: true }]
   const view = {
     ...version, rules: [{ from: 'ai模型', to: null, previous: 'AI 模型' }], inherited,
+    vocabulary: [], selected: [], globalSelected: [], excluded: [],
     workspaces: [{ id: 'w1', title: 'Work', path: '/work' }],
     base: { name: 'Base', enabled: true, count: 1, updatedAt: '2026-01-01T00:00:00Z' },
   }
@@ -39,9 +40,14 @@ test('the manager accepts complete catalogs and rejects malformed layers and dis
     { rules: [{ from: 'ai模型', to: false }] }, { rules: [{ ...view.rules[0], previous: true }] },
     { rules: [{ ...view.rules[0], to: 'AI模型' }] }, { inherited: [{ ...inherited[0], source: 'unknown' }] },
     { workspaces: [{ id: 'w1' }] }, { base: { ...view.base, enabled: 'yes' } },
+    { selected: ['one', 'two', 'three'] }, { selected: ['ABC', 'abc'] }, { selected: [null] },
+    { excluded: ['Atlas'] }, { globalSelected: ['Atlas'] }, { vocabulary: [{ text: 'Atlas', source: 'base' }] },
+    { vocabulary: [{ text: 'Atlas', source: 'global' }] }, { vocabulary: undefined },
   ]) {
     await assert.rejects(readGlossaryResponse('list', Response.json({ ...view, ...invalid })), /unavailable/)
   }
+  const local = { ...view, workspaceId: 'w1', globalSelected: ['Atlas'], vocabulary: [{ text: 'Atlas', source: 'global' }] }
+  assert.deepEqual(await readGlossaryResponse('list', Response.json(local)), local)
   const resolved = { ...version, rules: inherited }
   assert.deepEqual(await readGlossaryResponse('check', Response.json(version)), version)
   assert.deepEqual(await readGlossaryResponse('resolve', Response.json(resolved)), resolved)
@@ -90,6 +96,25 @@ test('blank aliases match the spelling while edits and deletes affect only the s
   const edited = changeGlossaryRule(both, 'git hub', { from: '吉特哈布', to: 'GitHub' })
   assert.deepEqual(edited, [{ from: '吉特哈布', to: 'GitHub' }, ...added])
   assert.deepEqual(changeGlossaryRule(edited, '吉特哈布', null), added)
+})
+
+test('adding an alias to a standard spelling preserves case correction and selection until explicitly cleared', () => {
+  const original = changeGlossaryRule([], undefined, { from: '', to: 'Atlas' })
+  const selected = editSelection([], original, 'Atlas', true)
+  const both = changeGlossaryRule(original, 'atlas', { from: '阿特拉斯', to: ' Atlas ' })
+  assert.deepEqual(both, [{ from: '阿特拉斯', to: 'Atlas' }, ...original])
+  assert.deepEqual(editSelection(selected, both, 'Atlas', true), ['Atlas'])
+  assert.deepEqual(editSelection(selected, both, 'Atlas', false), [])
+  assert.deepEqual(editSelection(selected, [{ from: 'New', to: 'New' }], 'New', false), [])
+  assert.deepEqual(selected, ['Atlas'])
+})
+
+test('toggling one global exclusion never drops an earlier choice while the global list changes', () => {
+  const excluded = ['Gone', 'ios']
+  const next = toggleExclusion(excluded, 'Atlas')
+  assert.deepEqual(next, ['Gone', 'ios', 'Atlas'])
+  assert.deepEqual(toggleExclusion(next, 'iOS'), ['Gone', 'Atlas'])
+  assert.deepEqual(excluded, ['Gone', 'ios'])
 })
 
 test('duplicate, cyclic and invalid edits preserve the loaded personal layer', () => {

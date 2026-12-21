@@ -94,6 +94,8 @@ function check(store: Store, sessionId: string, { workspaceId, version }: Glossa
   return store.run({ action: 'check', sessionId, workspaceId, version })
 }
 const term = (from: string, to: string | null): Rule => ({ from, to })
+const standard = (text: string) => term(text, text)
+const references = 'miorin/draft-glossary/personal-references'
 const endpoint = 'http://localhost/api/draft-glossary'
 const request = (body: unknown, type = 'application/json') => new Request(endpoint, {
   method: 'POST', headers: { 'Content-Type': type }, body: JSON.stringify(body),
@@ -270,26 +272,143 @@ test('tool requires full access and uses the same current-workspace store and ve
   await store.close()
 })
 
-test('optional reference exposes only active personal pairs for the calling session and never writes', async t => {
-  const { ctx, state } = fixture(t, {
-    global: { rev: 'g', enabled: true, rules: [term('abc', 'ABC'), term('temp', 'Temp'), term('one', 'two')] },
+test('optional references expose a local matcher and scoped choices without importing old rules as vocabulary', async t => {
+  const { ctx, state, spaces } = fixture(t, {
+    global: { rev: 'g', enabled: true, rules: [term('abc', 'ABC'), term('temp', 'Temp'), term('one', 'two'), standard('Atlas')] },
     workspaces: {
-      a: { rev: 'a', rules: [term('abc', 'Abc'), { ...term('temp', null), previous: 'Temp' }, term('two', 'one')] },
-      b: { rev: 'b', rules: [term('secret', 'Secret')] },
+      a: { rev: 'a', rules: [term('abc', 'Abc'), { ...term('temp', null), previous: 'Temp' }, term('two', 'one'), standard('Atlas')] },
+      b: { rev: 'b', rules: [term('secret', 'Secret')], selected: ['Secret'] },
     },
   })
-  const read = (session: string, workspaceId?: string) => ctx.serial('miorin/draft-glossary/terms', session, undefined, workspaceId)
+  const read = (session: string, workspaceId?: string) => ctx.serial(references, session, undefined, workspaceId)
   const mounted = await ctx.plugin(registerGlossary)
-  assert.deepEqual(await read('sa'), [term('abc', 'Abc')])
-  assert.deepEqual(await read('', 'a'), await read('sa', 'a'))
-  assert.deepEqual(await read(''), [term('abc', 'ABC'), term('temp', 'Temp'), term('one', 'two')])
+  assert.equal(await ctx.serial(references, 'sa', AbortSignal.abort()), undefined)
+  assert.equal(state.opens, 0)
+  const a = await read('sa'), b = await read('sb')
+  assert.ok(a && b)
+  const text = 'abc temp one two secret github atlas'
+  assert.deepEqual(a.vocabulary, [])
+  assert.deepEqual(a.match(text), [{ ...term('abc', 'Abc'), source: 'workspace' }, { ...term('atlas', 'Atlas'), source: 'workspace' }])
+  assert.deepEqual((await read('', 'a'))?.match(text), (await read('sa', 'a'))?.match(text))
+  assert.deepEqual((await read(''))?.match(text).map(x => x.to), ['ABC', 'Temp', 'two', 'Atlas'])
+  assert.deepEqual((await read('single'))?.vocabulary, [])
+  assert.deepEqual(b.vocabulary, [{ text: 'Secret', source: 'workspace' }])
+  assert.deepEqual(b.match('nothing mentioned'), [])
+  assert.ok(Object.isFrozen(b) && Object.isFrozen(b.vocabulary) && Object.isFrozen(b.vocabulary[0]))
+  assert.deepEqual(Object.keys(b).sort(), ['match', 'vocabulary'])
   assert.equal(await read('sa', 'b'), undefined)
   assert.equal(await read('unknown', 'a'), undefined)
   assert.equal(await read('', 'unknown'), undefined)
   assert.equal(await read('unknown'), undefined)
+  spaces[1].sessionIds.push('sa')
+  assert.equal(await read('sa'), undefined)
   assert.equal(state.writes, 0)
   await mounted.dispose()
   assert.equal(await read('sa'), undefined)
+})
+
+test('selection, alias additions, exclusions and muting share the route, tool and persistent versioned store', async t => {
+  const { ctx, state } = fixture(t)
+  const store = await openGlossary(ctx)
+  const tool = glossaryTool(ctx, store)
+  const call = async (args: object, mode?: string) => JSON.parse(await tool.execute({ scope: 'workspace', ...args }, execution(mode)))
+  const selected = ['Atlas', 'iOS']
+  const original = await view(store, { action: 'save', workspaceId: null, version: (await list(store)).version,
+    rules: selected.map(standard), selected })
+  const globalItems = selected.map(text => ({ text, source: 'global' }))
+  assert.deepEqual(original.vocabulary, globalItems)
+  const a = await call({ action: 'list' })
+  assert.deepEqual(a.vocabulary, globalItems)
+  assert.deepEqual(a.globalSelected, selected)
+  const exclude = { action: 'vocabulary', version: a.version, excluded: ['Atlas'] }
+  await assert.rejects(call(exclude, 'workspace-write'), { code: 'denied' })
+  await assert.rejects(call({ ...exclude, excluded: ['Other'] }), { code: 'invalid' })
+  await assert.rejects(call({ ...exclude, action: 'put', from: 'Atlas' }), { code: 'invalid' })
+  assert.equal(state.writes, 1)
+  const excluded = await call(exclude)
+  await assert.rejects(call(exclude), { code: 'changed' })
+  assert.deepEqual(excluded.vocabulary, globalItems.slice(1))
+  assert.deepEqual((await store.references('sa')).match('atlas'), [{ from: 'atlas', to: 'Atlas', source: 'global' }])
+  const added = await call({ action: 'put', version: excluded.version, from: 'Project' })
+  assert.deepEqual(added.selected, [])
+  const chosen = await call({ action: 'vocabulary', version: added.version, selected: ['Project'] })
+  const alias = await call({ action: 'put', version: chosen.version, from: '项目', to: 'Project' })
+  assert.deepEqual(alias.vocabulary, [{ text: 'Project', source: 'workspace' }, globalItems[1]])
+  const muted = await call({ action: 'disable', version: alias.version, from: 'Project' })
+  assert.deepEqual(muted.vocabulary, globalItems.slice(1))
+  assert.deepEqual(muted.selected, ['Project'])
+  await store.close()
+  const reopened = await openGlossary(ctx)
+  const local = await list(reopened, 'a')
+  assert.deepEqual(local.excluded, ['Atlas'])
+  assert.deepEqual((await reopened.references('sa')).vocabulary, muted.vocabulary)
+  assert.deepEqual((await reopened.references('sb')).vocabulary, globalItems)
+  assert.deepEqual((await reopened.references('single')).vocabulary, globalItems)
+  const restored = await view(reopened, { action: 'save', workspaceId: 'a', version: local.version, rules: alias.rules })
+  assert.deepEqual(restored.vocabulary, alias.vocabulary)
+  const cleared = await view(reopened, { action: 'save', workspaceId: 'a', version: restored.version,
+    rules: restored.rules, selected: [], excluded: [] })
+  assert.deepEqual(cleared.vocabulary, globalItems)
+  assert.deepEqual((await reopened.references('sa')).match('project 项目').map(item => item.to), ['Project', 'Project'])
+  assert.deepEqual(await list(reopened), original)
+  await reopened.close()
+})
+
+test('a workspace can keep exclusions across many changes to the two active global slots', async t => {
+  const { ctx } = fixture(t)
+  const store = await openGlossary(ctx)
+  const rules = ['Atlas', 'Luna', 'Terra'].map(standard)
+  const global = async (selected: string[]) => view(store, { action: 'save', selected, rules,
+    workspaceId: null, version: (await list(store)).version })
+  const workspace = async (excluded: string[]) => view(store, { action: 'save', excluded, rules: [],
+    workspaceId: 'a', version: (await list(store, 'a')).version })
+  await global(['Atlas'])
+  await workspace(['Atlas'])
+  await global(['Luna', 'Terra'])
+  const blocked = await workspace(['Atlas', 'Luna', 'Terra'])
+  assert.deepEqual(blocked.vocabulary, [])
+  await global(['Atlas', 'Luna'])
+  assert.deepEqual((await store.references('sa')).vocabulary, [])
+  assert.deepEqual((await store.references('sb')).vocabulary.map(item => item.text), ['Atlas', 'Luna'])
+  assert.deepEqual((await workspace(['Luna', 'Terra'])).vocabulary, [{ text: 'Atlas', source: 'global' }])
+  await assert.rejects(workspace(Array(1001).fill('Atlas')), { code: 'limit' })
+  assert.deepEqual((await list(store, 'a')).excluded, ['Luna', 'Terra'])
+  await store.close()
+})
+
+test('invalid and excessive vocabulary is atomic, with up to eight workspace-first names after merging', async t => {
+  const { ctx, state } = fixture(t)
+  const store = await openGlossary(ctx)
+  const route = glossaryRoute(store)
+  const post = (body: unknown) => route.fetch(request(body))
+  const names = Array.from({ length: 9 }, (_, i) => `Project${i}`)
+  const rules = [...names.map(standard), standard('Global'), standard('Extra'), { ...term('old', null), previous: 'Old' }]
+  const global = { action: 'save', rules, workspaceId: null, version: (await list(store)).version }
+  for (const [change, error] of [
+    [{ selected: null }, 'invalid'], [{ selected: ['Project0', false] }, 'invalid'], [{ selected: ['Other'] }, 'invalid'],
+    [{ selected: ['Old'] }, 'invalid'], [{ selected: ['project0'] }, 'invalid'], [{ selected: ['git push'] }, 'invalid'],
+    [{ selected: ['Extra', 'EXTRA'] }, 'duplicate'], [{ selected: names.slice(0, 3) }, 'vocabularyLimit'],
+    [{ excluded: ['Global'] }, 'invalid'], [{ excluded: true }, 'invalid'],
+  ] as const) {
+    const result = await post({ ...global, ...change })
+    assert.equal(result.status, 400)
+    assert.deepEqual(await result.json(), { error })
+    assert.equal((await list(store)).version, global.version)
+  }
+  assert.equal(state.writes, 0)
+  assert.equal((await post({ ...global, selected: ['Global', 'Extra'] })).status, 200)
+  const local = { ...global, workspaceId: 'a', version: (await list(store, 'a')).version, rules: names.map(standard) }
+  await assert.rejects(store.run({ ...local, selected: names }), { code: 'vocabularyLimit' })
+  await assert.rejects(store.run({ ...local, excluded: ['Other'] }), { code: 'invalid' })
+  const seven = await view(store, { ...local, selected: names.slice(0, 7) })
+  assert.deepEqual(seven.vocabulary.map(item => item.text), [...names.slice(0, 7), 'Global'])
+  const eight = await view(store, { ...local, selected: names.slice(0, 8), version: seven.version })
+  assert.deepEqual(eight.vocabulary.map(item => item.text), names.slice(0, 8))
+  assert.deepEqual((await store.references('sa')).vocabulary, eight.vocabulary)
+  const removed = await save(store, 'a', names.slice(1).map(standard))
+  assert.deepEqual(removed.selected, names.slice(1, 8))
+  assert.deepEqual(removed.vocabulary.at(-1), { text: 'Global', source: 'global' })
+  await store.close()
 })
 
 test('failed initialization releases the domain and the next requests share one retry', async t => {
@@ -393,8 +512,10 @@ test('desktop owner route, independent same-name workspaces, durable reload and 
     .match('github legacytool').map(rule => rule.to)
   assert.deepEqual(await corrections(a), ['LegacyTool'])
   assert.deepEqual(await corrections(b), ['GitHub', 'LegacyTool'])
-  await save(store, null, [term('global', 'Global')])
-  await save(store, a.id, [term('apple', 'Apple'), term('mac版本', null), term('单元侧试', '测试项')])
+  await view(store, { action: 'save', workspaceId: null, version: (await list(store)).version,
+    rules: [term('global', 'Global')], selected: ['Global'] })
+  await view(store, { action: 'save', workspaceId: a.id, version: (await list(store, a.id)).version,
+    rules: [term('apple', 'Apple'), term('mac版本', null), term('单元侧试', '测试项')], selected: ['Apple'], excluded: ['Global'] })
   const tools: Context['tools'] = ctx.get('tools')
   const tool = tools.get('draft_glossary')
   assert.ok(tool)
@@ -404,6 +525,8 @@ test('desktop owner route, independent same-name workspaces, durable reload and 
   assert.equal((await post(query)).status, 404)
   assert.equal(tools.get('draft_glossary'), undefined)
   const restarted = await ctx.plugin(registerGlossary)
+  assert.deepEqual((await ctx.serial(references, a.sessionIds[0]))?.vocabulary, [{ text: 'Apple', source: 'workspace' }])
+  assert.deepEqual((await ctx.serial(references, b.sessionIds[0]))?.vocabulary, [{ text: 'Global', source: 'global' }])
   assert.deepEqual(await corrections(b), ['GitHub', 'LegacyTool'])
   for (const [ws, expected] of [[a, 'Apple'], [b, 'Canvas']] as const) {
     const result = await resolve(store, ws.sessionIds[0])

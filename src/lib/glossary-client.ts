@@ -1,11 +1,14 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type * as ReactModule from 'react'
-import { compileTerms, type CompiledTerms, type EffectiveRule, type Rule } from './glossary.js'
+import {
+  GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, compileTerms, termKey,
+  type CompiledTerms, type EffectiveRule, type Rule, type VocabularyItem,
+} from './glossary.js'
 import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary-host.js'
 
 export type ManagerRequest =
   | { action: 'list', workspaceId: string | null }
-  | { action: 'save', workspaceId: string | null, version: string, rules: Rule[] }
+  | { action: 'save', workspaceId: string | null, version: string, rules: Rule[], selected?: string[], excluded?: string[] }
   | { action: 'base', workspaceId: null, version: string, enabled: boolean }
   | { action: 'update', workspaceId: null, version: string }
 
@@ -65,6 +68,15 @@ function baseInfo(value: unknown): value is GlossaryCatalog['base'] {
     && typeof value.count === 'number' && typeof value.enabled === 'boolean'
 }
 
+function spellings(value: unknown, limit: number): value is string[] {
+  return Array.isArray(value) && value.length <= limit && value.every(text => typeof text === 'string' && !!text.trim())
+    && new Set(value.map(termKey)).size === value.length
+}
+
+function vocabularyItem(value: unknown): value is VocabularyItem {
+  return record(value) && typeof value.text === 'string' && (value.source === 'global' || value.source === 'workspace')
+}
+
 // A draft only needs the effective rules. A management response must also
 // describe the inherited layer and every scope the user can switch to.
 export async function readGlossaryResponse(action: GlossaryRequest['action'], response: Response) {
@@ -86,7 +98,14 @@ export async function readGlossaryResponse(action: GlossaryRequest['action'], re
   }
   if (!rules.every(rule) || !Array.isArray(inherited) || !inherited.every(effectiveRule)
     || !Array.isArray(workspaces) || !workspaces.every(workspace) || !baseInfo(base)) throw new Error('unavailable')
-  return { workspaceId, version, rules, inherited, workspaces, base } satisfies GlossaryCatalog
+  const { selected, excluded, globalSelected, vocabulary } = result
+  const limit = workspaceId === null ? GLOBAL_VOCABULARY_LIMIT : VOCABULARY_LIMIT
+  if (!spellings(selected, limit) || !spellings(excluded, workspaceId === null ? 0 : TERM_LIMIT)
+    || !spellings(globalSelected, workspaceId === null ? 0 : GLOBAL_VOCABULARY_LIMIT)
+    || !Array.isArray(vocabulary) || !vocabulary.every(vocabularyItem) || !spellings(vocabulary.map(item => item.text), limit)
+    || vocabulary.some(({ text, source }) => source === 'workspace' ? !workspaceId || !selected.includes(text)
+      : !(workspaceId === null ? selected : globalSelected).includes(text))) throw new Error('unavailable')
+  return { workspaceId, version, rules, inherited, workspaces, base, selected, excluded, globalSelected, vocabulary } satisfies GlossaryCatalog
 }
 
 export function glossaryRequest(body: ManagerRequest, signal?: AbortSignal): Promise<GlossaryCatalog>

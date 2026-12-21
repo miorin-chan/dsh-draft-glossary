@@ -2,7 +2,8 @@ import * as React from 'react'
 import type * as Primitives from '@deepseek-ai/dsh-client-ui-primitives'
 import { KnobRow, KnobsPanel, KNOBS_DANGER_CLASS, KNOBS_PREVIEW_CLASS } from '@miorin/dsh-plugin-knobs-ui'
 import {
-  TERM_LENGTH, TERM_LIMIT, TERM_WORDS, cycleKeys, mutedRule, termKey, termMatches, validateTerms, type EffectiveRule, type Rule,
+  GLOBAL_VOCABULARY_LIMIT, VOCABULARY_LIMIT, TERM_LENGTH, TERM_LIMIT, TERM_WORDS, cycleKeys, mutedRule,
+  termKey, termMatches, validateTerms, type EffectiveRule, type Rule,
 } from './glossary.js'
 import { glossaryRequest, type GlossaryCatalog, type ManagerRequest } from './glossary-client.js'
 import type { GlossaryLabel, glossaryText } from './glossary-labels.js'
@@ -11,7 +12,7 @@ type GlossaryUi = Pick<typeof Primitives, 'Button' | 'Modal' | 'Menu' | 'IconChe
   & Partial<Pick<typeof Primitives, 'isMobileDevice'>>
 type PanelProps = { t: ReturnType<typeof glossaryText> }
 type Row = ({ own: Rule, parent?: EffectiveRule } | { own?: never, parent: EffectiveRule }) & { inactive?: boolean }
-type Edit = { key?: string, from: string, to: string, remove?: false } | { key: string, remove: true }
+type Edit = { key?: string, from: string, to: string, select?: boolean, remove?: false } | { key: string, remove: true }
 type RequestState = { controller: AbortController, writing: boolean }
 
 const styles = `
@@ -27,11 +28,14 @@ const styles = `
 .draft-glossary-scope span{max-width:240px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .draft-glossary-option,.draft-glossary-option small{display:block;white-space:normal;overflow-wrap:anywhere}
 .draft-glossary-option small{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
-.draft-glossary-rows{max-height:min(40dvh,360px);overflow:auto;overflow-wrap:anywhere;padding:2px 4px;margin:0 -4px}
-.draft-glossary-rows:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
+.draft-glossary-rows,.draft-glossary-vocabulary{max-height:min(40dvh,360px);overflow:auto;overflow-wrap:anywhere;padding:2px 4px;margin:0 -4px}
+.draft-glossary-rows:focus-visible,.draft-glossary-vocabulary:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
 .draft-glossary-rows .knobs-title,.draft-glossary-rows .knobs-desc{white-space:pre-wrap}
+.draft-glossary-vocabulary .knobs-title,.draft-glossary .knobs-preview{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
 .draft-glossary-edit form,.draft-glossary-edit label{display:grid;min-width:0;gap:6px;font-size:13.5px;line-height:20px}
 .draft-glossary-edit form{gap:14px}
+.draft-glossary-choice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.draft-glossary-choice span{cursor:pointer}
 .draft-glossary-edit label>span:has(input[aria-invalid=true]){border-color:var(--dsw-alias-state-error-primary)}
 .draft-glossary-edit input:read-only{color:var(--dsw-alias-label-secondary)}
 .draft-glossary-edit small,.draft-glossary-feedback{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
@@ -70,12 +74,28 @@ export function glossaryPage(rows: ReadonlyMap<string, Row>, query: string, page
 
 // Only replace the explicit edit target. Adding a second local key must fail validation.
 export function changeGlossaryRule(rules: readonly Rule[], key: string | undefined, entry: Rule | null) {
-  const rest = rules.filter(rule => termKey(rule.from) !== key)
+  // Filling in an alias for the same name must retain its case correction.
+  const addingAlias = entry?.to && entry.from.trim() && termKey(entry.from) !== key && rules.some(rule =>
+    termKey(rule.from) === key && rule.from === rule.to && rule.to === entry.to?.trim())
+  const rest = addingAlias ? rules : rules.filter(rule => termKey(rule.from) !== key)
   if (!entry) return validateTerms(rest)
   return validateTerms([{ ...entry, from: entry.from.trim() || entry.to }, ...rest])
 }
 
+export function editSelection(selected: string[], rules: Rule[], spelling: string, select: boolean) {
+  const kept = selected.filter(text => rules.some(rule => (rule.to ?? rule.previous) === text))
+  if (!select) return kept.filter(text => text !== spelling)
+  return kept.includes(spelling) ? kept : [...kept, spelling]
+}
+
+export function toggleExclusion(excluded: readonly string[], text: string) {
+  const key = termKey(text)
+  const rest = excluded.filter(name => termKey(name) !== key)
+  return rest.length < excluded.length ? rest : [...rest, text]
+}
+
 const errors = {
+  vocabularyLimit: 'glossVocabularyLimit',
   invalid: 'glossInvalid', duplicate: 'glossDuplicate', limit: 'glossLimit', cycle: 'glossCycle',
   changed: 'glossChanged', denied: 'glossDenied', update: 'glossUpdateFailed', unavailable: 'glossUnavailable',
 } as const satisfies Record<string, GlossaryLabel>
@@ -93,6 +113,7 @@ export function createGlossaryPanel(ui: GlossaryUi) {
     const [catalog, setCatalog] = useState<GlossaryCatalog>()
     const [scope, setScope] = useState<string | null>(null)
     const [menu, setMenu] = useState(false)
+    const [showVocabulary, setShowVocabulary] = useState(false)
     const [query, setQuery] = useState('')
     const [page, setPage] = useState(0)
     const [edit, setEdit] = useState<Edit>()
@@ -146,11 +167,12 @@ export function createGlossaryPanel(ui: GlossaryUi) {
       return () => current.current?.controller.abort()
     }, [])
 
-    function save(key: string | undefined, entry: Rule | null) {
+    function save(key: string | undefined, entry: Rule | null, select?: boolean) {
       if (locked || !data) return
       try {
         const rules = changeGlossaryRule(data.rules, key, entry)
-        void request({ action: 'save', workspaceId: scope, version: data.version, rules })
+        const selected = select === undefined || !entry?.to ? undefined : editSelection(data.selected, rules, entry.to.trim(), select)
+        void request({ action: 'save', workspaceId: scope, version: data.version, rules, selected })
       } catch (failure) {
         setError(hasErrorCode(failure) ? failure.code : 'invalid')
       }
@@ -172,9 +194,10 @@ export function createGlossaryPanel(ui: GlossaryUi) {
     const workspace = catalog?.workspaces.find(item => item.id === scope)
     const scopeName = scope === null ? t('glossGlobal') : workspace?.title || workspace?.path || scope
     const scopeLabel = workspace?.path && workspace.path !== scopeName ? `${scopeName} · ${workspace.path}` : scopeName
+    const maximum = scope === null ? GLOBAL_VOCABULARY_LIMIT : VOCABULARY_LIMIT
     const status = pending === 'update' ? 'glossUpdating' : writing ? 'glossSaving' : pending ? 'loading' : notice
     const feedback = error ? h('div', { id: `${formId}-error`, role: 'alert', className: 'draft-glossary-feedback' },
-      t(errors[error], { length: TERM_LENGTH, words: TERM_WORDS, limit: TERM_LIMIT }),
+      t(errors[error], { length: TERM_LENGTH, words: TERM_WORDS, limit: TERM_LIMIT, maximum }),
       reload && button('glossReload', () => load(scope), { disabled: false }))
       : status ? h('div', { role: 'status', className: 'draft-glossary-feedback' },
           pending && h('progress', { 'aria-hidden': true }), t(status)) : null
@@ -209,6 +232,46 @@ export function createGlossaryPanel(ui: GlossaryUi) {
           button('glossUpdate', () => void request({ action: 'update', workspaceId: null, version })),
           h(Switch, { label: t('glossBase'), checked: base.enabled, onChange: change, disabled: locked })),
       })
+    }
+
+    function vocabularyRows(view: GlossaryCatalog) {
+      const { selected, excluded, globalSelected, vocabulary, rules, version } = view
+      const saveChoice = (change: { selected: string[] } | { excluded: string[] }) =>
+        void request({ action: 'save', workspaceId: scope, version, rules, ...change })
+      const blockedKeys = new Set(excluded.map(termKey))
+      const currentKeys = new Set(globalSelected.map(termKey))
+      const choices = [...selected.map(text => ({ text, inherited: false })),
+        ...globalSelected.map(text => ({ text, inherited: true })),
+        ...excluded.filter(text => !currentKeys.has(termKey(text))).map(text => ({ text, inherited: true }))]
+      return h(Fragment, null,
+        h(KnobRow, {
+          title: `${t('glossVocabulary')} · ${t(scope === null ? 'glossGlobal' : 'glossWorkspace')} ${selected.length}/${maximum}`,
+          description: t('glossVocabularyHint'),
+          extraCopy: h('div', { className: KNOBS_PREVIEW_CLASS, 'aria-live': 'polite' },
+            h('div', null, `${t('glossEffective')} · ${vocabulary.length}`),
+            ['workspace', 'global'].map(source => {
+              const names = vocabulary.filter(item => item.source === source).map(item => item.text)
+              return names.length ? h('div', { key: source },
+                `${t(source === 'global' ? 'glossGlobal' : 'glossWorkspace')} · ${names.join(' · ')}`) : null
+            })),
+          control: choices.length ? button(showVocabulary ? 'glossCollapse' : 'glossManage',
+            () => setShowVocabulary(!showVocabulary), { 'aria-expanded': showVocabulary }) : undefined,
+        }),
+        showVocabulary && choices.length > 0 && h('div', { className: 'draft-glossary-vocabulary',
+          role: 'region', tabIndex: 0, 'aria-label': t('glossVocabulary') }, choices.map(({ text, inherited }) => {
+          const source = inherited || scope === null ? 'global' : 'workspace'
+          const active = vocabulary.some(item => item.text === text && item.source === source)
+          const blocked = inherited && blockedKeys.has(termKey(text))
+          const label = t(source === 'global' ? 'glossGlobal' : 'glossWorkspace')
+          return h(KnobRow, {
+            key: `${source}-${text}`, title: text, role: 'group', 'aria-label': `${text} · ${label}`,
+            indicator: h(Tag, { tone: inherited ? 'neutral' : 'info' }, label),
+            description: active ? undefined : t(blocked ? 'glossExcluded' : 'glossOmitted'),
+            control: inherited ? button(blocked ? 'glossRestore' : 'glossExclude',
+              () => saveChoice({ excluded: toggleExclusion(excluded, text) }))
+              : button('glossUnselect', () => saveChoice({ selected: selected.filter(name => name !== text) })),
+          })
+        })))
     }
 
     function row([key, entry]: [string, Row]) {
@@ -256,6 +319,14 @@ export function createGlossaryPanel(ui: GlossaryUi) {
       const cancel = () => { if (!writing) begin(undefined) }
       const action = edit.remove ? parent ? 'glossRestore' : 'remove' : 'glossSave'
       const title = edit.remove ? action : !before ? 'glossAdd' : own && own.to !== null ? 'glossEdit' : 'glossOverride'
+      const selected = !edit.remove && (edit.select ?? !!data?.selected.includes(edit.to.trim()))
+      const choice = `${t('glossVocabulary')} · ${t(scope === null ? 'glossGlobal' : 'glossWorkspace')}`
+      const inherited = !edit.remove && data?.globalSelected.some(text => termKey(text) === termKey(edit.to))
+      const select = (checked: boolean) => {
+        if (locked || edit.remove || !edit.to.trim()) return
+        setEdit({ ...edit, select: checked })
+        setError(undefined)
+      }
       function field(key: 'from' | 'to', label: GlossaryLabel, options: React.InputHTMLAttributes<HTMLInputElement> & {
         'data-modal-autofocus'?: boolean
       }) {
@@ -264,7 +335,10 @@ export function createGlossaryPanel(ui: GlossaryUi) {
           value: edit[key], disabled: !!pending, spellCheck: false, autoComplete: 'off', ...options,
           'aria-invalid': error === 'invalid' || error === 'duplicate' && key === (edit.from.trim() ? 'from' : 'to'),
           'aria-describedby': error ? `${formId}-error` : undefined,
-          onChange: event => { setEdit({ ...edit, [key]: event.target.value }); if (!reload) setError(undefined) },
+          onChange: event => {
+            setEdit({ ...edit, [key]: event.target.value, ...(key === 'to' && { select: undefined }) })
+            if (!reload) setError(undefined)
+          },
         }))
       }
       return h(Modal, {
@@ -278,18 +352,27 @@ export function createGlossaryPanel(ui: GlossaryUi) {
       h('form', { id: formId, onSubmit: (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault()
         event.stopPropagation()
-        save(edit.key, edit.remove ? null : edit)
+        if (edit.remove) save(edit.key, null)
+        else save(edit.key, { from: edit.from, to: edit.to }, edit.select)
       } },
         before && h('div', null, overriding ? `${source(parent)} · ${display(parent)}` : display(before)),
         edit.remove && parent && h('small', null, `${source(parent)} · ${display(parent)}`),
         !edit.remove && h(Fragment, null,
           field('to', 'glossSpelling', { required: true, 'data-modal-autofocus': ui.isMobileDevice?.() ? undefined : true }),
           field('from', 'glossAlias', { readOnly: !!parent }),
-          !parent && h('small', null, t('glossAliasHint')))), feedback)
+          !parent && h('small', null, t('glossAliasHint')),
+          h('div', null,
+            h('div', { className: 'draft-glossary-choice' },
+              h('span', { onClick: () => select(!selected) }, choice),
+              h(Switch, { label: choice, checked: selected, describedBy: `${formId}-disclosure`,
+                disabled: locked || !edit.to.trim(), onChange: select })),
+            h('small', { id: `${formId}-disclosure` }, t('glossDisclosure')),
+            inherited && h('div', null, h('small', null, t('glossInheritance')))))), feedback)
     }
 
     return h(KnobsPanel, {
       scope: 'draft-glossary', className: 'draft-glossary', heading: t('glossTitle'), styles, after: edit && editor(edit),
-    }, catalog && scopeRow(catalog), data && scope === null && baseRow(data), !edit && feedback, result && entries(result))
+    }, catalog && scopeRow(catalog), data && scope === null && baseRow(data), data && vocabularyRows(data),
+    !edit && feedback, result && entries(result))
   }
 }

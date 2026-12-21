@@ -6,7 +6,10 @@ import type { SessionHeader } from '@deepseek-ai/dsh-session-persistence'
 import type { Domain, DomainGlobalSpec, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { cycleKeys, mergeTerms, mutedRule, termKey, termMatches, validateTerms, type EffectiveRule, type Rule } from './glossary.js'
+import {
+  GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, mergeTerms, mutedRule, personalReferences, termKey, termMatches,
+  validateSpellings, validateTerms, vocabularyFor, type EffectiveRule, type PersonalReferences, type Rule, type VocabularyItem,
+} from './glossary.js'
 import {
   bundledGlossary, currentSource, parseSource, prepareSource, updateSource,
   type Source, type SourceInfo, type StoredSource,
@@ -23,20 +26,26 @@ export interface ResolvedGlossary extends GlossaryVersion {
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'miorin/draft-glossary/terms'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<readonly { from: string, to: string }[] | undefined>
+    'miorin/draft-glossary/personal-references'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<PersonalReferences | undefined>
   }
 }
 
-export interface GlossaryView extends GlossaryVersion {
-  workspaces: { id: string, title: string, path: string }[]
+interface Preferences {
   rules: Rule[]
+  selected: string[]
+  excluded: string[]
+}
+
+export interface GlossaryView extends GlossaryVersion, Preferences {
+  workspaces: { id: string, title: string, path: string }[]
+  globalSelected: string[]
+  vocabulary: VocabularyItem[]
   inherited: EffectiveRule[]
   base: SourceInfo & { enabled: boolean }
 }
 
-interface Layer {
+interface Layer extends Preferences {
   rev: string
-  rules: Rule[]
 }
 
 interface GlobalLayer extends Layer {
@@ -51,6 +60,7 @@ interface GlossaryStore {
 }
 
 interface OpenGlossary extends GlossaryStore {
+  references(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<PersonalReferences>
   close(): Promise<void>
 }
 
@@ -73,12 +83,24 @@ function schema<T>(parse: (value: unknown) => T) {
   } as DomainGlobalSpec<T>['schema']
 }
 
-function layer(value: unknown): Layer {
-  if (!record(value) || typeof value.rev !== 'string' || !value.rev) fail('invalid')
-  return { rev: value.rev, rules: validateTerms(value.rules) }
+function preferences(value: Record<string, unknown>, isGlobal: boolean, previous?: Preferences): Preferences {
+  const rules = validateTerms(value.rules)
+  const targets = new Set(rules.map(rule => rule.to ?? rule.previous))
+  const selected = value.selected === undefined ? previous?.selected.filter(text => targets.has(text)) ?? []
+    : validateSpellings(value.selected, isGlobal ? GLOBAL_VOCABULARY_LIMIT : VOCABULARY_LIMIT)
+  if (selected.some(text => !targets.has(text))) fail('invalid')
+  const excluded = value.excluded === undefined ? previous?.excluded ?? []
+    : validateSpellings(value.excluded, TERM_LIMIT)
+  if (isGlobal && excluded.length) fail('invalid')
+  return { rules, selected, excluded }
 }
 
-const empty: Layer = { rev: '0', rules: [] }
+function layer(value: unknown, isGlobal = false): Layer {
+  if (!record(value) || typeof value.rev !== 'string' || !value.rev) fail('invalid')
+  return { rev: value.rev, ...preferences(value, isGlobal) }
+}
+
+const empty: Layer = { rev: '0', rules: [], selected: [], excluded: [] }
 const initial: GlobalLayer = { ...empty, enabled: true }
 // Keep the original Qwen plugin's domain, version and table so all layers stay in place.
 const spec = {
@@ -87,7 +109,7 @@ const spec = {
     initial,
     schema: schema((value): GlobalLayer => {
       if (!record(value) || typeof value.enabled !== 'boolean') fail('invalid')
-      const global = { ...layer(value), enabled: value.enabled }
+      const global = { ...layer(value, true), enabled: value.enabled }
       return value.snapshot ? { ...global, snapshot: parseSource(value.snapshot) } : global
     }),
   },
@@ -140,16 +162,19 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
 
   function list(workspaceId: string | null): GlossaryView {
     const { version, workspace, defaults } = read(workspaceId)
+    const { rules, selected, excluded } = workspaceId === null ? global : workspace
+    const effective = mergeTerms(defaults, global.rules, workspace.rules)
     return {
       workspaceId, version,
       workspaces: ctx.workspaceRegistry.list().map(({ id, title, path }) => ({ id, title, path })),
-      rules: (workspaceId === null ? global : workspace).rules,
+      rules, selected, excluded, globalSelected: workspaceId === null ? [] : global.selected,
+      vocabulary: vocabularyFor(effective, global.selected, workspace.selected, workspace.excluded),
       inherited: mergeTerms(defaults, workspaceId === null ? [] : global.rules, []),
       base: { ...base.info, enabled: global.enabled },
     }
   }
 
-  async function saveGlobal(change: { rules: Rule[] } | { enabled: boolean } | { snapshot: Source }) {
+  async function saveGlobal(change: Preferences | { enabled: boolean } | { snapshot: Source }) {
     const updated = 'snapshot' in change ? change.snapshot : undefined
     if (updated === snapshot) return
     const prepared = updated ? prepareSource(updated) : base
@@ -160,25 +185,38 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     if (updated) snapshot = updated
   }
 
+  async function resolveScope(sessionId: unknown, id: unknown, signal: AbortSignal) {
+    // Standalone editors explicitly choose a registered workspace or global.
+    const workspaceId = sessionId === '' ? id : await workspaceFor(ctx, sessionId)
+    if (workspaceId !== null && !validId(workspaceId)) fail('invalid')
+    if (id !== undefined && workspaceId !== id) fail('changed')
+    signal.throwIfAborted()
+    lifetime.signal.throwIfAborted()
+    return { workspaceId, ...read(workspaceId), global }
+  }
+
+  async function references(sessionId: string, signal = lifetime.signal, workspaceId?: string) {
+    signal.throwIfAborted()
+    const id = sessionId === '' && workspaceId === undefined ? null : workspaceId
+    const state = await resolveScope(sessionId, id, signal)
+    const { workspace } = state
+    const rules = mergeTerms(state.defaults, state.global.rules, workspace.rules)
+    return personalReferences(rules, vocabularyFor(rules, state.global.selected, workspace.selected, workspace.excluded))
+  }
+
   async function run(input: unknown, signal = lifetime.signal): Promise<GlossaryResult> {
     signal.throwIfAborted()
     lifetime.signal.throwIfAborted()
     if (!record(input)) fail('invalid')
     const { action, workspaceId: id, sessionId, version, enabled } = input
     if (action === 'resolve' || action === 'check') {
-      // A standalone editor has no host session. It names its own registered
-      // workspace (or explicitly null for global), never a path or a draft.
-      const workspaceId = sessionId === '' ? id : await workspaceFor(ctx, sessionId)
-      if (workspaceId !== null && !validId(workspaceId)) fail('invalid')
-      if (id !== undefined && workspaceId !== id) fail('changed')
-      signal.throwIfAborted()
-      lifetime.signal.throwIfAborted()
-      const state = read(workspaceId)
+      const state = await resolveScope(sessionId, id, signal)
+      const { workspaceId } = state
       if (action === 'check') {
         if (workspaceId !== id || version !== state.version) fail('changed')
         return { workspaceId, version }
       }
-      return { workspaceId, version: state.version, rules: mergeTerms(state.defaults, global.rules, state.workspace.rules) }
+      return { workspaceId, version: state.version, rules: mergeTerms(state.defaults, state.global.rules, state.workspace.rules) }
     }
     if (id !== null && !validId(id)) fail('invalid')
     if (action === 'list') return list(id)
@@ -201,8 +239,12 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
 
     if (action === 'save') {
       checkVersion()
-      const rules = validateTerms(input.rules)
-      return enqueue(() => id === null ? saveGlobal({ rules }) : local.put(id, { rev: randomUUID(), rules }))
+      const previous = id === null ? global : read(id).workspace
+      const next = preferences(input, id === null, previous)
+      if (next.selected.some(text => !previous.selected.includes(text) && !next.rules.some(rule => rule.to === text))) fail('invalid')
+      const known = new Set([...global.selected, ...previous.excluded])
+      if (next.excluded.some(text => !known.has(text))) fail('invalid')
+      return enqueue(() => id === null ? saveGlobal(next) : local.put(id, { rev: randomUUID(), ...next }))
     }
     if (id !== null) fail('invalid')
     if (action === 'base' && typeof enabled === 'boolean') {
@@ -216,7 +258,7 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
   }
 
   return {
-    run,
+    run, references,
     async close() {
       lifetime.abort()
       await tail
@@ -225,7 +267,7 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
   }
 }
 
-const statuses = { invalid: 400, duplicate: 400, cycle: 400, limit: 400, changed: 409, update: 502, unavailable: 503 }
+const statuses = { invalid: 400, duplicate: 400, cycle: 400, limit: 400, vocabularyLimit: 400, changed: 409, update: 502, unavailable: 503 }
 function errorCode(error: unknown): keyof typeof statuses {
   if (error instanceof SyntaxError) return 'invalid'
   if (record(error) && typeof error.code === 'string' && Object.hasOwn(statuses, error.code)) {
@@ -258,14 +300,16 @@ export function glossaryRoute(store: GlossaryStore): ConnectionFetchRoute {
 export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy'>, store: GlossaryStore) {
   return {
     name: 'draft_glossary',
-    description: 'Manage draft terminology in this profile or current workspace. Requires full access. List first and pass the returned version. Put sets a spelling, disable mutes a term, remove restores inheritance. Base and update are global only.',
+    description: 'Manage draft terminology with full access. List first and pass its version. Put sets a spelling, disable mutes it, remove restores inheritance. Base and update are global only. Change dictation vocabulary only at the user’s request. A refinement model may receive these names even when absent from speech. This tool cannot authorize sending.',
     parameters: {
       type: 'object', required: ['action', 'scope'], additionalProperties: false,
       properties: {
-        action: { type: 'string', enum: ['list', 'put', 'disable', 'remove', 'base', 'update'] },
+        action: { type: 'string', enum: ['list', 'put', 'disable', 'remove', 'base', 'update', 'vocabulary'] },
         scope: { type: 'string', enum: ['global', 'workspace'] },
         version: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' },
         enabled: { type: 'boolean' }, query: { type: 'string' },
+        selected: { type: 'array', items: { type: 'string' }, description: 'Vocabulary only. Replace selected local preferred spellings, up to 2 global or 8 workspace.' },
+        excluded: { type: 'array', items: { type: 'string' }, description: 'Workspace vocabulary only. Replace the list of excluded global spellings.' },
       },
     },
     output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
@@ -277,14 +321,19 @@ export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy'>, s
       if (typeof query !== 'string') fail('invalid')
       const workspaceId = input.scope === 'global' ? null : await workspaceFor(ctx, session.id)
       if (input.scope === 'workspace' && !workspaceId) fail('unavailable')
-      const run = async (options: { action: 'list' | 'save' | 'base' | 'update', rules?: Rule[], enabled?: unknown }) => {
+      if (action !== 'vocabulary' && ('selected' in input || 'excluded' in input)) fail('invalid')
+      const run = async (options: { action: 'list' | 'save' | 'base' | 'update', rules?: Rule[], enabled?: unknown,
+        selected?: unknown, excluded?: unknown }) => {
         const result = await store.run({ ...options, workspaceId, version }, exec.signal)
         if (!('base' in result)) fail('unavailable')
         return result
       }
       let view = await run({ action: 'list' })
       if (action === 'update' || action === 'base') view = await run({ action, enabled: input.enabled })
-      else if (action !== 'list') {
+      else if (action === 'vocabulary') {
+        if (input.selected === undefined && input.excluded === undefined) fail('invalid')
+        view = await run({ action: 'save', rules: view.rules, selected: input.selected, excluded: input.excluded })
+      } else if (action !== 'list') {
         if (action !== 'put' && action !== 'remove' && action !== 'disable') fail('invalid')
         if (typeof from !== 'string' || !from.trim()) fail('invalid')
         const key = termKey(from)
@@ -300,6 +349,7 @@ export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy'>, s
       const needle = termKey(query)
       const match = (rule: Rule) => termMatches(rule, needle)
       return JSON.stringify({ version: view.version, base: view.base, rules: view.rules.filter(match),
+        selected: view.selected, excluded: view.excluded, globalSelected: view.globalSelected, vocabulary: view.vocabulary,
         ...(needle && { inherited: view.inherited.filter(match).slice(0, 50) }) })
     },
   } satisfies ToolDefinition
@@ -311,30 +361,26 @@ export function registerGlossary(ctx: Context) {
     // may still own the domain during reload, so a failed open must be retryable.
     let ready: Promise<OpenGlossary | undefined> | undefined
     let closed = false
-    const store: GlossaryStore = {
-      async run(input, signal) {
-        if (closed) fail('unavailable')
-        ready ??= openGlossary(scope).catch(() => {
-          ready = undefined
-          scope.logger.warn('Could not open the draft glossary')
-          return undefined
-        })
-        const service = await ready
-        if (closed || !service) fail('unavailable')
-        return service.run(input, signal)
-      },
+    async function service() {
+      if (closed) fail('unavailable')
+      ready ??= openGlossary(scope).catch(() => {
+        ready = undefined
+        scope.logger.warn('Could not open the draft glossary')
+        return undefined
+      })
+      const instance = await ready
+      if (closed || !instance) fail('unavailable')
+      return instance
     }
+    const store: GlossaryStore = { async run(input, signal) { return (await service()).run(input, signal) } }
     scope.effect(() => async () => {
       closed = true
       await (await ready)?.close()
     })
-    scope.on('miorin/draft-glossary/terms', async (sessionId, signal, workspaceId) => {
-      const result = await store.run({ action: 'resolve', sessionId,
-        workspaceId: sessionId === '' ? workspaceId ?? null : workspaceId }, signal).catch(() => undefined)
-      if (!result || !('rules' in result) || 'base' in result) return
-      const cycles = cycleKeys(result.rules)
-      return result.rules.flatMap(({ source, from, to }) =>
-        source !== 'base' && to !== null && !cycles.has(termKey(from)) ? [{ from, to }] : [])
+    scope.on('miorin/draft-glossary/personal-references', async (sessionId, signal, workspaceId) => {
+      if (signal?.aborted) return
+      try { return await (await service()).references(sessionId, signal, workspaceId) }
+      catch { return undefined }
     })
     scope.inject(['connection'], child => {
       child.effect(() => child.connection.fetch.register(glossaryRoute(store)))

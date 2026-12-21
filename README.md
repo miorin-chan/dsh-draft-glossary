@@ -34,8 +34,24 @@ Undo may be unavailable in plain text fields.
 In **Plugins** > **Draft glossary**, choose a scope to add a spelling or alias, override a rule or enable it again.
 Workspace entries take precedence over global entries, then the base glossary.
 In global settings you can turn off the base glossary or explicitly check for updates.
-Updates fetch public dictionaries. Local matching keeps draft text in the composer.
-If you opt into terminology in a separate refinement plugin, that plugin can include personal spellings
-in model requests.
+Updates fetch public dictionaries.
+Local matching keeps draft text in the composer.
+
+## Use spellings with dictation
+
+Add `Atlas` and leave **Alias** blank to correct `atlas` locally.
+You can add an alias later.
+Turn on **Include with dictation** for a spelling you want to suggest even when it is absent from the transcript.
+Existing entries start unselected.
+
+Choose up to two global spellings and eight per workspace.
+Workspace choices fill the eight slots first.
+Check the list by source and use **Manage list** to exclude or restore a global spelling in one workspace.
+**Stop including** keeps the proofreading rule.
+
+Turn on **Use personal terms** in **Dictation refinement** to use references.
+Matching personal rules may reach the model even when you stop including the spelling.
+**The selected model may receive included spellings with every refinement, even if you never say them.**
+Dictation refinement controls permission and how many references fit.
 
 [Integration and limits](docs/INTEGRATION.md) · [Project documentation](docs/README.md)

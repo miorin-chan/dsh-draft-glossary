@@ -2,6 +2,8 @@
 export const TERM_LIMIT = 1000
 export const TERM_LENGTH = 80
 export const TERM_WORDS = 12
+export const GLOBAL_VOCABULARY_LIMIT = 2
+export const VOCABULARY_LIMIT = 8
 
 export interface Rule {
   from: string
@@ -11,6 +13,17 @@ export interface Rule {
 }
 
 export type TermSource = 'base' | 'global' | 'workspace'
+type PersonalSource = Exclude<TermSource, 'base'>
+
+export interface VocabularyItem {
+  text: string
+  source: PersonalSource
+}
+
+export interface PersonalReferences {
+  match(text: string): readonly { from: string, to: string, source: PersonalSource }[]
+  readonly vocabulary: readonly VocabularyItem[]
+}
 
 export interface EffectiveRule extends Rule {
   source: TermSource
@@ -57,7 +70,7 @@ export function termMatches(rule: Rule | null | undefined, needle: string) {
   })
 }
 
-function reject(code: 'invalid' | 'limit' | 'duplicate' | 'cycle'): never {
+function reject(code: 'invalid' | 'limit' | 'duplicate' | 'cycle' | 'vocabularyLimit'): never {
   throw Object.assign(new Error(code), { code })
 }
 
@@ -131,6 +144,49 @@ export function validateTerms(rules: unknown): Rule[] {
   }
   if (cycleKeys(terms).size) reject('cycle')
   return terms
+}
+
+export function validateSpellings(value: unknown, limit: number) {
+  if (!Array.isArray(value)) reject('invalid')
+  if (value.length > limit) reject(limit === TERM_LIMIT ? 'limit' : 'vocabularyLimit')
+  const terms = Array.from(value, termText)
+  if (new Set(terms.map(termKey)).size !== terms.length) reject('duplicate')
+  return terms
+}
+
+// A spelling needs a surviving personal definition in its own layer. An
+// explicit rule for its name can also protect, mute or change that spelling.
+export function vocabularyFor(rules: readonly EffectiveRule[], global: readonly string[],
+  workspace: readonly string[], excluded: readonly string[]): VocabularyItem[] {
+  if (!global.length && !workspace.length) return []
+  const cycles = cycleKeys(rules)
+  const targets = { global: new Set<string>(), workspace: new Set<string>() }
+  const definitions = new Map<string, EffectiveRule>()
+  const blocked = new Set(excluded.map(termKey))
+  for (const rule of rules) {
+    if (rule.source === 'base') continue
+    const key = termKey(rule.from)
+    definitions.set(key, rule)
+    if (rule.to === null || cycles.has(key)) continue
+    targets[rule.source].add(rule.to)
+    if (rule.source === 'workspace') {
+      const spelling = termKey(rule.to)
+      if (global.some(text => termKey(text) === spelling && text !== rule.to)) blocked.add(spelling)
+    }
+  }
+  const items: VocabularyItem[] = []
+  for (const source of ['workspace', 'global'] as const) {
+    for (const text of source === 'workspace' ? workspace : global) {
+      const key = termKey(text), rule = definitions.get(key)
+      if (!targets[source].has(text) || cycles.has(key)) continue
+      if (rule && (rule.source === 'workspace' || source === 'global') && rule.to !== text) continue
+      if (source === 'global' && blocked.has(key)) continue
+      items.push({ text, source })
+      if (items.length === VOCABULARY_LIMIT) return items
+      blocked.add(key)
+    }
+  }
+  return items
 }
 
 export function mergeTerms(base: readonly Rule[], global: readonly Rule[], workspace: readonly Rule[]): EffectiveRule[] {
@@ -268,4 +324,21 @@ export function compileTerms(effective: readonly EffectiveRule[]): CompiledTerms
   }
 
   return { match, has: from => keys.has(termKey(from)) }
+}
+
+export function personalReferences(rules: readonly EffectiveRule[], vocabulary: VocabularyItem[]): PersonalReferences {
+  const index = compileTerms(rules)
+  return Object.freeze({
+    vocabulary: Object.freeze(vocabulary.map(item => Object.freeze(item))),
+    match(text: string) {
+      const seen = new Set<string>()
+      return index.match(text).flatMap(({ from, to, source }) => {
+        if (source === 'base') return []
+        const key = index.has(from) ? termKey(from) : termKey(from).replace(' ', '')
+        if (seen.has(key)) return []
+        seen.add(key)
+        return [{ from, to, source }]
+      })
+    },
+  })
 }

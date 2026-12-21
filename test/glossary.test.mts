@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { compileTerms, mergeTerms, termKey, validateTerms, TERM_LENGTH, TERM_LIMIT, TERM_WORDS,
+import { compileTerms, mergeTerms, personalReferences, termKey, validateTerms, vocabularyFor, TERM_LENGTH, TERM_LIMIT, TERM_WORDS,
   type Rule, type TermMatch } from '../lib/glossary.js'
 
 const standard = (from: string) => ({ from, to: from })
@@ -135,6 +135,33 @@ test('a canonical alias target protects inner words unless the whole input has a
       ['DSH', 'DeepSeek Harness', false], ['DeepSeek Harness', 'New App', false],
     ])
   }
+})
+
+test('references first match the complete text with base, muted, canonical and cyclic spans intact', () => {
+  const rules = mergeTerms([standard('Deep Learning'), standard('IP地址')], [
+    standard('Deep'), { from: 'dsh', to: 'Deep System' }, { from: '绘画', to: '会话' },
+    { from: 'IP地址', to: 'IP地址' }, { from: 'Deep Think', to: 'Loop' },
+  ], [
+    { from: 'Deep Seek', to: null }, { from: 'Loop', to: 'Deep Think' }, standard('Atlas'),
+  ])
+  const refs = personalReferences(rules, [])
+  assert.deepEqual(refs.match('deep learning，deep seek、deep think，deep system，Atlas，/deep，`deep`，deep.foo'), [])
+  assert.deepEqual(refs.match('deep deep DEEP，绘画作品发到当前绘画，atlas ATLAS，ip 地址和ip地址'), [
+    { from: 'deep', to: 'Deep', source: 'global' }, { from: '绘画', to: '会话', source: 'global' },
+    { from: 'atlas', to: 'Atlas', source: 'workspace' }, { from: 'ip 地址', to: 'IP 地址', source: 'global' },
+  ])
+  assert.deepEqual(refs.match('dsh'), [{ from: 'dsh', to: 'Deep System', source: 'global' }])
+  assert.deepEqual(refs.match('绘画'), [{ from: '绘画', to: '会话', source: 'global' }])
+})
+
+test('a surviving alias cannot resurrect a muted, overridden or cyclic spelling as vocabulary', () => {
+  const global = [standard('iOS'), { from: '苹果系统', to: 'iOS' }, { from: '甲', to: '乙' }]
+  const pick = (workspace: Rule[], selected: string[] = []) => vocabularyFor(mergeTerms([], global, workspace), ['iOS', '乙'], selected, [])
+  assert.deepEqual(pick([{ from: 'ios', to: null }, { from: '乙', to: '甲' }], ['甲']), [])
+  assert.deepEqual(pick([{ from: 'ios', to: 'IOS' }, standard('甲')]), [])
+  assert.deepEqual(pick([{ from: '系统', to: 'IOS' }, standard('甲')], ['IOS']), [{ text: 'IOS', source: 'workspace' }])
+  assert.deepEqual(pick([{ from: '苹果系统', to: 'iOS' }, standard('甲')], ['iOS']), [{ text: 'iOS', source: 'workspace' }])
+  assert.deepEqual(pick([]), [{ text: 'iOS', source: 'global' }, { text: '乙', source: 'global' }])
 })
 
 test('no inference from Chinese pronunciation and no recursive rewrites or cross-layer cycles', () => {
