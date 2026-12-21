@@ -1,9 +1,9 @@
 import * as React from 'react'
 import { Button, Checkbox, Modal, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { glossaryRequest, refreshGlossary, useGlossary, verifyGlossary, type GlossaryScope } from '../lib/glossary-client.js'
+import { glossaryRequest, refreshGlossary, sessionWorkspace, useGlossary, verifyGlossary, type GlossaryScope } from '../lib/glossary-client.js'
 import { mutedRule, termKey, type TermMatch } from '../lib/glossary.js'
-import { applySelection, atom, rebaseIgnored, suggestions, visibleMatches } from '../lib/review.js'
+import { applySelection, applyTextSelection, atom, rebaseIgnored, suggestions, visibleMatches, type TextEditor } from '../lib/review.js'
 import { project, rangesFor, highlight } from './surface.js'
 import type { Label } from './labels.js'
 import { Hover } from './hover.js'
@@ -12,8 +12,9 @@ import { styles } from './styles.js'
 type Props = Pick<PropsRuntime<'conversation.input.right'>, 'inputActions' | 'sessionId' | 'useInput' | 'useWorkspaces'> & {
   t: Translate<Label>
 }
+type Source = TextEditor | { state: Parameters<typeof project>[1], inputActions: Props['inputActions'] }
 interface Scan {
-  editor: HTMLElement
+  editor?: HTMLElement
   draft: NonNullable<ReturnType<typeof project>>
   scope: GlossaryScope
   matches: TermMatch[]
@@ -38,9 +39,23 @@ async function disable(scope: GlossaryScope, item: TermMatch, signal: AbortSigna
 }
 
 export function Composer(props: Props) {
-  const { useInput, useWorkspaces, sessionId } = props
+  const { useInput, useWorkspaces, sessionId, inputActions, t } = props
   const state = useInput(current => current)
-  const scope = useGlossary(React, sessionId, useWorkspaces)
+  const workspaceId = useWorkspaces(current => sessionWorkspace(current, sessionId))
+  const scope = useGlossary(React, sessionId || undefined, workspaceId)
+  return <Proofreader t={t} scope={scope} source={{ state, inputActions }} />
+}
+
+export function TextReview(props: TextEditor & Pick<Props, 't'>) {
+  const scope = useGlossary(React, '', props.workspaceId)
+  return <Proofreader t={props.t} scope={scope} source={props} />
+}
+
+function Proofreader({ source, scope, t }: { source: Source, scope?: GlossaryScope, t: Translate<Label> }) {
+  const native = 'state' in source
+  const text = native ? source.state.draft : source.text
+  const revision = native ? source.state.draftRev : 0
+  const plain = !native || source.state.phase === 'plain'
   const anchor = React.useRef<HTMLStyleElement>(null)
   const [scan, setScan] = React.useState<Scan>()
   const [composing, setComposing] = React.useState(false)
@@ -49,6 +64,7 @@ export function Composer(props: Props) {
   const ignored = React.useRef<{ text: string, items: readonly TermMatch[] }>({ text: '', items: [] })
   const name = 'draft-glossary-' + React.useId().replace(/[^\w-]/g, '')
   React.useEffect(() => {
+    if (!native) return
     const editor = anchor.current?.closest('[data-composer-card]')?.querySelector('[data-composer-input]')
     if (!editor) return
     const start = () => setComposing(true), end = () => setComposing(false)
@@ -58,17 +74,16 @@ export function Composer(props: Props) {
       editor.removeEventListener('compositionstart', start)
       editor.removeEventListener('compositionend', end)
     }
-  }, [])
+  }, [native])
   React.useLayoutEffect(() => {
     setScan(undefined)
     const previous = resume.current
     resume.current = undefined
-    if (!state.draft) ignored.current = { text: '', items: [] }
-    if (!scope || !state.draft || state.phase !== 'plain' || composing) return
+    if (!text) ignored.current = { text: '', items: [] }
+    if (!scope || !text || !plain || composing) return
     const scanDraft = () => {
-      const editor = anchor.current?.closest('[data-composer-card]')?.querySelector<HTMLElement>('[data-composer-input]')
-      if (!editor) return
-      const draft = project(editor, state)
+      const editor = native ? anchor.current?.closest('[data-composer-card]')?.querySelector<HTMLElement>('[data-composer-input]') ?? undefined : undefined
+      const draft = native ? editor && project(editor, source.state) : { text, revision, leaves: [] }
       if (!draft) return
       const items = rebaseIgnored(ignored.current.text, draft.text, ignored.current.items)
       ignored.current = { text: draft.text, items }
@@ -87,26 +102,26 @@ export function Composer(props: Props) {
     }
     // Debounce initial discovery and large pastes. Once visible, refresh
     // short drafts before paint so the toolbar doesn't jump on each key.
-    if (previous || (scan && state.draft.length <= 4096)) { scanDraft(); return }
+    if (previous || (scan && text.length <= 4096)) { scanDraft(); return }
     const timer = window.setTimeout(scanDraft, 160)
     return () => window.clearTimeout(timer)
-  }, [scope, state.draftRev, state.phase, composing])
-  const active = scan && scan.scope === scope && scan.draft.revision === state.draftRev && state.phase === 'plain' && !composing
+  }, [scope, native, text, revision, plain, composing])
+  const active = scan && scan.scope === scope && scan.draft.revision === revision && (native || scan.draft.text === text) && plain && !composing
   return <>
-    <style ref={anchor}>{styles}{`::highlight(${name}) { background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent); }`}</style>
+    <style ref={anchor}>{styles}{native && `::highlight(${name}) { background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent); }`}</style>
     {notice && <Toast key={notice.text} text={notice.text} onDone={() => notify(undefined)}
-      actions={notice.undo && [{ label: props.t('undo'), onClick: () => {
+      actions={notice.undo && [{ label: t('undo'), onClick: () => {
         notify(undefined)
-        void notice.undo?.().catch(() => notify({ text: props.t('error') }))
+        void notice.undo?.().catch(() => notify({ text: t('error') }))
       } }]} />}
-    {active && <Review {...props} key={`${state.draftRev}-${scope.version}`} scan={scan} name={name} currentText={() => project(scan.editor, state)?.text}
+    {active && <Review source={source} t={t} key={`${revision}-${scope.version}`} scan={scan} name={name}
       resume={resume} notify={notify}
       ignore={item => { ignored.current.items = [...ignored.current.items, item] }} />}
   </>
 }
 
-function Review({ scan, name, t, inputActions, currentText, ignore, resume, notify }: Props & {
-  scan: Scan, name: string, currentText(): string | undefined, ignore(item: TermMatch): void
+function Review({ scan, name, t, source, ignore, resume, notify }: {
+  scan: Scan, name: string, t: Translate<Label>, source: Source, ignore(item: TermMatch): void
   resume: React.RefObject<Continuation | undefined>, notify(message: Notice): void
 }) {
   const { draft, editor, scope } = scan
@@ -117,7 +132,7 @@ function Review({ scan, name, t, inputActions, currentText, ignore, resume, noti
   const [error, setError] = React.useState(false)
   const running = React.useRef<AbortController>(undefined)
   const ranges = React.useMemo(() => rangesFor(draft.leaves, matches), [draft, matches])
-  React.useLayoutEffect(() => highlight(name, ranges), [name, ranges])
+  React.useLayoutEffect(() => editor ? highlight(name, ranges) : undefined, [editor, name, ranges])
   React.useLayoutEffect(() => () => running.current?.abort(), [])
 
   function toggle(item: TermMatch, value: boolean) {
@@ -134,9 +149,10 @@ function Review({ scan, name, t, inputActions, currentText, ignore, resume, noti
     try {
       await verifyGlossary(scope, request => glossaryRequest(request, controller.signal))
       if (controller.signal.aborted) return
-      if (!editor.isConnected || inputActions.captureInsertion().draftRev !== draft.revision || currentText() !== draft.text) {
-        throw new Error('changed')
-      }
+      if ('state' in source) {
+        if (!editor?.isConnected || source.inputActions.captureInsertion().draftRev !== draft.revision
+          || project(editor, source.state)?.text !== draft.text) throw new Error('changed')
+      } else if (source.read() !== draft.text) throw new Error('changed')
       const item = items[0]
       if (action === 'mute') {
         const { undo, version } = await disable(scope, item, controller.signal)
@@ -150,7 +166,8 @@ function Review({ scan, name, t, inputActions, currentText, ignore, resume, noti
             : { ...m, start: m.start + delta, end: m.end + delta })
           resume.current = { text, version: scope.version, checked }
         }
-        if (!applySelection(inputActions, draft, items)) throw new Error('changed')
+        const applied = 'state' in source ? applySelection(source.inputActions, draft, items) : applyTextSelection(source, items)
+        if (!applied) throw new Error('changed')
       }
       setOpen(false)
     } catch {
@@ -185,7 +202,7 @@ function Review({ scan, name, t, inputActions, currentText, ignore, resume, noti
         </svg><span>{t('review')}</span>{count}
       </button>
     </Tooltip>
-    {!open && <Hover editor={editor} ranges={ranges}>{item => <>
+    {editor && !open && <Hover editor={editor} ranges={ranges}>{item => <>
       <div className="dg-pair"><span>{item.from} → <strong>{item.to}</strong></span> <small>{t(item.source)}</small></div>
       {actions(item)}
     </>}</Hover>}

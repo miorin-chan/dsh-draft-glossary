@@ -46,6 +46,14 @@ export function visibleMatches(matches: TermMatch[], ignored: readonly TermMatch
 
 interface Edit { start: number, end: number, text: string }
 
+export interface TextEditor {
+  contextId: string
+  workspaceId: string | null
+  text: string
+  read(): string | undefined
+  replace(expected: string, next: string): boolean
+}
+
 // Paste one contiguous run per undo step. A single plain insertion across
 // chips would delete them. A literal newline would flatten paragraph breaks.
 export function planEdits(text: string, selected: readonly TermMatch[]) {
@@ -61,6 +69,23 @@ export function planEdits(text: string, selected: readonly TermMatch[]) {
     } else edits.push({ start, end, text: to })
   }
   return edits.reverse()
+}
+
+// Plain text editors own the final compare-and-replace, including selection,
+// length limits and undo. Submit a whole batch in one call even across lines.
+export function applyTextSelection(editor: TextEditor, selected: readonly TermMatch[]) {
+  const { text } = editor
+  if (editor.read() !== text) return false
+  const edits = planEdits(text, selected)
+  if (!edits.length) return false
+  const parts: string[] = []
+  let cursor = 0
+  for (const edit of edits.reverse()) {
+    parts.push(text.slice(cursor, edit.start), edit.text)
+    cursor = edit.end
+  }
+  parts.push(text.slice(cursor))
+  return editor.replace(text, parts.join(''))
 }
 
 export function applySelection(actions: Pick<InputActions, 'insertText' | 'captureInsertion'>,

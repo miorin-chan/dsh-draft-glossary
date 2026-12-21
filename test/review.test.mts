@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { compileTerms, mergeTerms } from '../lib/glossary.js'
-import { applySelection, atom, planEdits, rebaseIgnored, suggestions, visibleMatches } from '../lib/review.js'
+import { applySelection, applyTextSelection, atom, planEdits, rebaseIgnored, suggestions, visibleMatches } from '../lib/review.js'
 
 const index = compileTerms(mergeTerms([{ from: 'github', to: 'GitHub' }], [{ from: '猫屋', to: 'Cat House' }], []))
 
@@ -27,6 +27,31 @@ test('batch edits use UTF-16 detect coordinates and never copy decorators or new
   assert.equal(applySelection(editor, { text, revision }, selected), true)
   assert.equal(value, `🙂GitHub Cat House${atom}GitHub\n猫屋和GitHub`)
   assert.deepEqual(planEdits(text, [...selected, ...selected]), [])
+})
+
+test('standalone review commits one guarded batch and discards stale or invalid selections', () => {
+  const text = '🙂github 猫屋\n\ngithub'
+  const matches = suggestions(index, text)
+  const replacements: string[] = []
+  let live: string | undefined
+  const editor = {
+    text, contextId: 'note', workspaceId: null, read: () => live,
+    replace(expected: string, next: string) {
+      assert.equal(expected, text)
+      replacements.push(next)
+      return true
+    },
+  }
+  assert.equal(applyTextSelection(editor, matches), false)
+  live = text + '!'
+  assert.equal(applyTextSelection(editor, matches), false)
+  live = text
+  assert.equal(applyTextSelection(editor, matches.toReversed()), false)
+  assert.equal(applyTextSelection(editor, []), false)
+  assert.equal(applyTextSelection({ ...editor, replace: () => false }, matches), false)
+  assert.deepEqual(replacements, [])
+  assert.equal(applyTextSelection(editor, matches.slice(1)), true)
+  assert.deepEqual(replacements, ['🙂github Cat House\n\nGitHub'])
 })
 
 test('ignore follows one occurrence through surrounding edits and expires when the word changes', () => {

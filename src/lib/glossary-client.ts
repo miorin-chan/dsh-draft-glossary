@@ -1,5 +1,4 @@
-import type { WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
+import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type * as ReactModule from 'react'
 import { compileTerms, type CompiledTerms, type EffectiveRule, type Rule } from './glossary.js'
 import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary-host.js'
@@ -11,7 +10,7 @@ export type ManagerRequest =
   | { action: 'update', workspaceId: null, version: string }
 
 type CheckRequest = GlossaryVersion & { action: 'check', sessionId: string }
-type ResolveRequest = { action: 'resolve', sessionId: string }
+type ResolveRequest = { action: 'resolve', sessionId: string, workspaceId?: string | null }
 type GlossaryRequest = ManagerRequest | CheckRequest | ResolveRequest
 
 export type GlossaryCatalog = Omit<GlossaryView, 'base'> & {
@@ -110,26 +109,26 @@ export function sessionWorkspace(catalog: WorkspaceCatalog | null | undefined, s
   return catalog?.items?.find(item => item.sessionIds?.some(id => id === sessionId))?.workspaceId ?? null
 }
 
-// The workspace projection only signals when to refresh. The Host derives the
-// effective terms from membership and must agree with any known client scope.
+// Sessions use host membership. A standalone editor explicitly chooses a
+// registered workspace or the global glossary without a session.
 export function useGlossary(
   React: Pick<typeof ReactModule, 'useEffect' | 'useState'>,
   sessionId: string | undefined,
-  useWorkspaces: SnapshotSelectorHook<WorkspaceSnapshot>,
+  workspaceId: string | null,
 ): GlossaryScope | undefined {
-  const workspaceId = useWorkspaces(state => sessionWorkspace(state, sessionId))
   const [current, set] = React.useState<GlossaryScope>()
   React.useEffect(() => {
-    if (!sessionId) return
+    if (sessionId === undefined) return
     let request: AbortController | undefined
     let channel: BroadcastChannel | undefined
     const refresh = async () => {
       request?.abort()
       const controller = request = new AbortController()
       try {
-        const result = await glossaryRequest({ action: 'resolve', sessionId }, controller.signal)
+        const result = await glossaryRequest({ action: 'resolve', sessionId,
+          workspaceId: sessionId ? workspaceId ?? undefined : workspaceId }, controller.signal)
         if (controller.signal.aborted) return
-        if (workspaceId && result.workspaceId !== workspaceId) { set(undefined); return }
+        if ((!sessionId || workspaceId) && result.workspaceId !== workspaceId) { set(undefined); return }
         const { version, rules } = result
         set(prev => prev?.version === version && prev.sessionId === sessionId
           && prev.projection === workspaceId && prev.workspaceId === result.workspaceId ? prev

@@ -7,7 +7,7 @@ Review suggestions before applying them.
 
 ## Get started
 
-Use DeepSeek Harness `>=0.3.0-rc.4 <0.3.1-0` with its native conversation composer.
+Use DeepSeek Harness `>=0.3.0-rc.4 <0.3.1-0` with its native composer or a compatible ACP or Sideby Note editor.
 No microphone, speech plugin or model is required.
 If an older Qwen or dictation plugin still manages the glossary, disable that version first.
 Draft glossary reads the existing data in place.
@@ -26,8 +26,10 @@ Outside a workspace, disabling a rule changes your global preferences.
 Select the count in the composer to compare all suggestions in context.
 Only capitalization changes start checked. Choose the occurrences to change, then select **Apply**.
 Closing the preview leaves pending suggestions unapplied.
-Use the editor's Undo command to revert edits.
-A batch spanning lines or reference chips may take multiple steps.
+In the native composer, a batch spanning lines or reference chips may take multiple Undo steps.
+In plain text editors, open the count to review suggestions.
+Highlighting and hover are available only in the native composer.
+The editor handles undo and checks its length limit before applying a batch.
 
 In **Plugins** > **Draft glossary**, choose a scope to add a spelling or alias, override a rule or enable it again.
 Workspace entries take precedence over global entries, then the base glossary.

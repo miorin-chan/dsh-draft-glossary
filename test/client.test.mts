@@ -22,6 +22,7 @@ function fakeContext() {
   const effects = []
   const registered = new Map()
   const slots = new Set<string>()
+  const factories = new Map()
   const ctx = {
     slots: {
       inject(name, register) {
@@ -30,6 +31,10 @@ function fakeContext() {
         effects.push({ dispose: () => slots.delete(name) })
       },
       register({ name }) { assert.ok(slots.has(name)) },
+      registerFactory(definition, component) {
+        factories.set(definition.name, { definition, component })
+        effects.push({ dispose: () => factories.delete(definition.name) })
+      },
     },
     effect(install, label) {
       const dispose = install()
@@ -45,7 +50,7 @@ function fakeContext() {
       },
     },
   }
-  return { ctx, effects, registered, slots }
+  return { ctx, effects, registered, slots, factories }
 }
 
 test('declares the services it injects', () => {
@@ -54,14 +59,21 @@ test('declares the services it injects', () => {
 })
 
 test('registers its labels and releases them on unload', () => {
-  const { ctx, effects, registered, slots } = fakeContext()
+  const { ctx, effects, registered, slots, factories } = fakeContext()
   plugin.apply(ctx)
 
   assert.deepEqual([...slots], ['conversation.input.right', 'plugins.bundle.config'])
+  const { definition, component } = factories.get('dsh-draft-glossary.review')
+  assert.deepEqual(definition, { name: 'dsh-draft-glossary.review', scope: 'root', inline: true, locale: 'dsh-draft-glossary' })
+  const key = (contextId: string, workspaceId: string | null, text: string) => component({ contextId, workspaceId, text }).key
+  assert.equal(key('note', null, 'a'), key('note', null, 'b'))
+  assert.notEqual(key('note', null, 'a'), key('other', null, 'a'))
+  assert.notEqual(key('note', null, 'a'), key('note', 'workspace', 'a'))
   assert.ok(registered.has('dsh-draft-glossary'), 'locale labels are registered under the plugin id')
   assert.equal(Object.keys(registered.get('dsh-draft-glossary')).length, 8, 'every locale has labels')
 
   for (const effect of effects) effect.dispose()
   assert.equal(slots.size, 0)
+  assert.equal(factories.size, 0)
   assert.equal(registered.has('dsh-draft-glossary'), false, 'disposing removes the locale namespace')
 })

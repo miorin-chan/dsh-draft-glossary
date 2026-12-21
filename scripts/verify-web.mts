@@ -146,6 +146,8 @@ try {
       throw error
     } finally {
       const errors = page.errors()
+      if (errors.logErrors.length) console.log('Failed resources', await page.eval(`performance.getEntriesByType('resource')
+        .filter(entry => entry.responseStatus >= 400).map(entry => [entry.responseStatus, new URL(entry.name).pathname])`).catch(() => []))
       await page.close()
       assert.deepEqual(errors, { consoleErrors: [], exceptions: [], logErrors: [] })
     }
