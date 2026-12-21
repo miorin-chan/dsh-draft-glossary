@@ -129,6 +129,27 @@ test('takes over the original v1 records and two-source snapshot without rewriti
   await reopened.close()
 })
 
+test('standalone editors resolve and recheck an explicit workspace without inferring a session', async t => {
+  const { ctx, spaces } = fixture(t)
+  const store = await openGlossary(ctx)
+  await save(store, null, [term('github', 'Github')])
+  await save(store, 'a', [term('github', null)])
+  const read = (workspaceId: unknown) => store.run({ action: 'resolve', sessionId: '', workspaceId })
+  const a = await read('a')
+  assert.deepEqual(a, await resolve(store, 'sa'))
+  assert.deepEqual(await read(null), await resolve(store, 'single'))
+  await assert.rejects(read(undefined), { code: 'invalid' })
+  await assert.rejects(read('/a'), { code: 'invalid' })
+  await assert.rejects(read('unknown'), { code: 'changed' })
+  await check(store, '', a)
+  await assert.rejects(check(store, '', { ...a, workspaceId: 'b' }), { code: 'changed' })
+  await save(store, 'a', [])
+  await assert.rejects(check(store, '', a), { code: 'changed' })
+  spaces.shift()
+  await assert.rejects(read('a'), { code: 'changed' })
+  await store.close()
+})
+
 test('workspaces inherit global spellings, isolate overrides, mask and restore across reopens', async t => {
   const { ctx, spaces } = fixture(t)
   let store = await openGlossary(ctx)
@@ -257,9 +278,14 @@ test('optional reference exposes only active personal pairs for the calling sess
       b: { rev: 'b', rules: [term('secret', 'Secret')] },
     },
   })
-  const read = (session: string) => ctx.serial('miorin/draft-glossary/terms', session)
+  const read = (session: string, workspaceId?: string) => ctx.serial('miorin/draft-glossary/terms', session, undefined, workspaceId)
   const mounted = await ctx.plugin(registerGlossary)
   assert.deepEqual(await read('sa'), [term('abc', 'Abc')])
+  assert.deepEqual(await read('', 'a'), await read('sa', 'a'))
+  assert.deepEqual(await read(''), [term('abc', 'ABC'), term('temp', 'Temp'), term('one', 'two')])
+  assert.equal(await read('sa', 'b'), undefined)
+  assert.equal(await read('unknown', 'a'), undefined)
+  assert.equal(await read('', 'unknown'), undefined)
   assert.equal(await read('unknown'), undefined)
   assert.equal(state.writes, 0)
   await mounted.dispose()
@@ -346,18 +372,27 @@ test('desktop owner route, independent same-name workspaces, durable reload and 
     global: { initial: { rev: '0', rules: [], enabled: true }, schema },
     tables: { workspaces: { valueSchema: schema } },
   })
-  await previous.global.set({ rev: 'v1-global', rules: [term('old', 'Old')], enabled: true })
-  await previous.table('workspaces').put(a.id, { rev: 'v1-a', rules: [term('local', 'Local')] })
+  const { software, ai } = bundledGlossary()
+  software.version = '9.2.0'
+  software.words.legacytool = 'LegacyTool'
+  const legacy = { rev: 'v1-global', rules: [term('old', 'Old')], enabled: true, snapshot: { software, ai } }
+  const local = { rev: 'v1-a', rules: [term('local', 'Local'), { from: 'github', to: null, previous: 'Github' }] }
+  await previous.global.set(legacy)
+  await previous.table('workspaces').put(a.id, local)
   const mounted = await ctx.plugin(registerGlossary)
   const query = { action: 'list', workspaceId: null }
   assert.equal((await post(query, { principal: { kind: 'guest' } })).status, 403)
   assert.equal((await post(query)).status, 503)
   await previous.close()
   assert.deepEqual((await list(store)).rules, [term('old', 'Old')])
-  assert.deepEqual((await list(store, a.id)).rules, [term('local', 'Local')])
+  assert.deepEqual((await list(store, a.id)).rules, local.rules)
   assert.deepEqual((await list(store, b.id)).rules, [])
   const { count, speechCount, mixedCount } = (await list(store)).base
-  assert.deepEqual([count, speechCount, mixedCount], [845, 72, 101])
+  assert.deepEqual([count, speechCount, mixedCount], [846, 72, 101])
+  const corrections = async (ws: Workspace) => compileTerms((await resolve(store, ws.sessionIds[0])).rules)
+    .match('github legacytool').map(rule => rule.to)
+  assert.deepEqual(await corrections(a), ['LegacyTool'])
+  assert.deepEqual(await corrections(b), ['GitHub', 'LegacyTool'])
   await save(store, null, [term('global', 'Global')])
   await save(store, a.id, [term('apple', 'Apple'), term('mac版本', null), term('单元侧试', '测试项')])
   const tools: Context['tools'] = ctx.get('tools')
@@ -369,6 +404,7 @@ test('desktop owner route, independent same-name workspaces, durable reload and 
   assert.equal((await post(query)).status, 404)
   assert.equal(tools.get('draft_glossary'), undefined)
   const restarted = await ctx.plugin(registerGlossary)
+  assert.deepEqual(await corrections(b), ['GitHub', 'LegacyTool'])
   for (const [ws, expected] of [[a, 'Apple'], [b, 'Canvas']] as const) {
     const result = await resolve(store, ws.sessionIds[0])
     assert.equal(result.workspaceId, ws.id)

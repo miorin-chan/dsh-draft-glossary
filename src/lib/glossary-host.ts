@@ -23,7 +23,7 @@ export interface ResolvedGlossary extends GlossaryVersion {
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'miorin/draft-glossary/terms'(sessionId: string, signal?: AbortSignal): Promise<readonly { from: string, to: string }[] | undefined>
+    'miorin/draft-glossary/terms'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<readonly { from: string, to: string }[] | undefined>
   }
 }
 
@@ -166,7 +166,11 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     if (!record(input)) fail('invalid')
     const { action, workspaceId: id, sessionId, version, enabled } = input
     if (action === 'resolve' || action === 'check') {
-      const workspaceId = await workspaceFor(ctx, sessionId)
+      // A standalone editor has no host session. It names its own registered
+      // workspace (or explicitly null for global), never a path or a draft.
+      const workspaceId = sessionId === '' ? id : await workspaceFor(ctx, sessionId)
+      if (workspaceId !== null && !validId(workspaceId)) fail('invalid')
+      if (id !== undefined && workspaceId !== id) fail('changed')
       signal.throwIfAborted()
       lifetime.signal.throwIfAborted()
       const state = read(workspaceId)
@@ -324,8 +328,9 @@ export function registerGlossary(ctx: Context) {
       closed = true
       await (await ready)?.close()
     })
-    scope.on('miorin/draft-glossary/terms', async (sessionId, signal) => {
-      const result = await store.run({ action: 'resolve', sessionId }, signal).catch(() => undefined)
+    scope.on('miorin/draft-glossary/terms', async (sessionId, signal, workspaceId) => {
+      const result = await store.run({ action: 'resolve', sessionId,
+        workspaceId: sessionId === '' ? workspaceId ?? null : workspaceId }, signal).catch(() => undefined)
       if (!result || !('rules' in result) || 'base' in result) return
       const cycles = cycleKeys(result.rules)
       return result.rules.flatMap(({ source, from, to }) =>
