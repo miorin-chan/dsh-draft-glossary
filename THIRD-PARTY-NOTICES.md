@@ -20,6 +20,3 @@
   This data, including the corresponding extracts from later releases, remains licensed
   under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([license text](licenses/wanxiang-CC-BY-4.0.txt)).
   The plugin's MIT license applies to the integration code.
-- Settings rows use `KnobsPanel` and `KnobRow` from `@miorin/dsh-plugin-knobs-ui@0.1.1`.
-  The browser bundle includes these layouts under the [MIT license](licenses/dsh-plugin-knobs-ui-MIT.txt).
-  DSH supplies React and its own UI controls at runtime.
