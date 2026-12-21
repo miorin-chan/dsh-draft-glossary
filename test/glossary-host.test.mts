@@ -307,6 +307,41 @@ test('optional references expose a local matcher and scoped choices without impo
   assert.equal(await read('sa'), undefined)
 })
 
+test('unmaterialized sessions visible to stat resolve to global while absent sessions fail closed', async t => {
+  const { ctx } = fixture(t, {
+    global: { rev: 'g', enabled: true, rules: [standard('Atlas'), term('gh', 'GitHub')], selected: ['Atlas'] },
+    workspaces: { a: { rev: 'a', rules: [term('gh', null)], excluded: ['Atlas'] } },
+  })
+  const pending = new Set(['blank-live'])
+  t.mock.method(ctx.sessionPersistence, 'stat', async (id: string) => pending.has(id)
+    ? { header: { id }, revision: `pending:${id}` } : undefined)
+  const store = await openGlossary(ctx)
+  const route = glossaryRoute(store)
+  const post = (body: unknown) => route.fetch(request(body))
+  // An in-process unmaterialized blank session without a workspace resolves to global.
+  const blank = await resolve(store, 'blank-live')
+  assert.equal(blank.workspaceId, null)
+  assert.deepEqual(compileTerms(blank.rules).match('gh atlas').map(r => r.to), ['GitHub', 'Atlas'])
+  await check(store, 'blank-live', blank)
+  const refs = await store.references('blank-live')
+  assert.deepEqual(refs.vocabulary, [{ text: 'Atlas', source: 'global' }])
+  assert.deepEqual(refs.match('gh'), [{ from: 'gh', to: 'GitHub', source: 'global' }])
+  const tool = glossaryTool(ctx, store)
+  await assert.rejects(tool.execute({ action: 'list', scope: 'workspace' }, execution('danger-full-access', 'blank-live')), { code: 'unavailable' })
+  // Once absent from persistence (closed unmaterialized, cross-process unmaterialized, or unknown),
+  // both resolve/check and personal references fail closed instead of falling back to global.
+  pending.delete('blank-live')
+  for (const id of ['blank-live', 'missing-session']) {
+    await assert.rejects(resolve(store, id), { code: 'unavailable' })
+    await assert.rejects(check(store, id, blank), { code: 'unavailable' })
+    await assert.rejects(store.references(id), { code: 'unavailable' })
+    const res = await post({ action: 'resolve', sessionId: id })
+    assert.equal(res.status, 503)
+    assert.deepEqual(await res.json(), { error: 'unavailable' })
+  }
+  await store.close()
+})
+
 test('selection, alias additions, exclusions and muting share the route, tool and persistent versioned store', async t => {
   const { ctx, state } = fixture(t)
   const store = await openGlossary(ctx)
