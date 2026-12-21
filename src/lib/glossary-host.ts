@@ -121,6 +121,8 @@ function validId(id: unknown): id is string {
 }
 
 // Host membership is authoritative even if the active window or path changes.
+// DSH SessionPersistence.stat() observes in-process unmaterialized sessions,
+// so an absent stat fails closed instead of leaking global rules or mutes.
 async function workspaceFor(ctx: Membership, value: unknown) {
   if (!validId(value)) fail('invalid')
   const sessionId = value as SessionHeader['id']

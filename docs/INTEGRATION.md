@@ -5,7 +5,8 @@
 包名 `@miorin/dsh-draft-glossary`，组件 ID `dsh-draft-glossary`。
 Web 客户端使用 `conversation.input.right` 与 `plugins.bundle.config`，不占用语音入口。
 键入、粘贴和听写都由宿主写入草稿。插件订阅 `useInput`，在普通编辑状态下检查可编辑文字，输入法组字期间暂停。
-Host 的 `POST /api/draft-glossary` 按会话解析词库，客户端编译词条并在本地匹配。
+Host 的 `POST /api/draft-glossary` 按会话解析词库（解析与退避边界见[可选的个人术语参考](#可选的个人术语参考)），
+客户端编译词条并在本地匹配。
 草稿不进入请求。
 
 DSH `0.3.0-rc.4` 用两套 UTF-16 坐标表示引用。
@@ -88,6 +89,10 @@ const vocabulary = refs?.vocabulary ?? []
 两类结果都带来源，供调用方排序、去重和按预算取舍。
 
 有会话时由 Host 判定工作区，附带的工作区 ID 必须与会话归属一致。
+`workspaceRegistry` 未命中的会话须经 `sessionPersistence.stat` 确认为有效会话才回落到个人全局；
+在 DSH `0.3.0-rc.4` 中，当前 Host 进程刚创建、尚未落盘的空白会话已受 `stat` 的进程内可见性契约覆盖。
+两处均未命中（如未知、已关闭未落盘或跨进程尚未落盘的会话）时，原生校对与个人参考均保持保守退避（路由返回 `unavailable`、
+参考返回空），不把归属不明的会话回退到全局层，避免绕过工作区排除、泄露全局随附词或把停用误写入全局。
 独立编辑器用空 `sessionId` 和已注册的 `workspaceId`。
 确认没有工作区时才省略独立编辑器的 `workspaceId`，与未加入工作区的有效会话一样只取个人全局。
 归属未知时调用方跳过查询。插件停用、会话不可解析、工作区冲突、读取失败或取消时可以没有结果。
