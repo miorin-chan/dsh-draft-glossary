@@ -33,7 +33,7 @@ export const LABELS = {
     muted: 'Desactivado', undo: 'Deshacer',
     review: 'Revisar términos', base: 'Diccionario base', global: 'Personal', workspace: 'Espacio de trabajo',
     accept: 'Aceptar', ignore: 'Omitir una vez', mute: 'Desactivar aquí', muteAll: 'Desactivar globalmente',
-    select: 'Seleccionar todo', apply: 'Aplicar', close: 'Cerrar', error: 'Operación incompleta. Comprueba el borrador y el glosario e inténtalo de nuevo.',
+    select: 'Seleccionar todo', apply: 'Aplicar', close: 'Cerrar', error: 'Operación incompleta. Compruebe el borrador y el glosario e inténtelo de nuevo.',
     hint: 'Solo se preseleccionan los cambios de mayúsculas y minúsculas.',
   },
   fr: {
