@@ -7,10 +7,11 @@ import { applySelection, applyTextSelection, atom, rebaseIgnored, suggestions, v
 import { project, rangesFor, highlight } from './surface.js'
 import type { Label } from './labels.js'
 import { Hover } from './hover.js'
-import { styles } from './styles.js'
 
+type RegisterHighlight = (name: string) => (() => void) | undefined
 type Props = Pick<PropsRuntime<'conversation.input.right'>, 'inputActions' | 'sessionId' | 'useInput' | 'useWorkspaces'> & {
   t: Translate<Label>
+  registerHighlight?: RegisterHighlight
 }
 type Source = TextEditor | { state: Parameters<typeof project>[1], inputActions: Props['inputActions'] }
 interface Scan {
@@ -39,11 +40,11 @@ async function disable(scope: GlossaryScope, item: TermMatch, signal: AbortSigna
 }
 
 export function Composer(props: Props) {
-  const { useInput, useWorkspaces, sessionId, inputActions, t } = props
+  const { useInput, useWorkspaces, sessionId, inputActions, t, registerHighlight } = props
   const state = useInput(current => current)
   const workspaceId = useWorkspaces(current => sessionWorkspace(current, sessionId))
   const scope = useGlossary(React, sessionId || undefined, workspaceId)
-  return <Proofreader t={t} scope={scope} source={{ state, inputActions }} />
+  return <Proofreader t={t} scope={scope} source={{ state, inputActions }} registerHighlight={registerHighlight} />
 }
 
 export function TextReview(props: TextEditor & Pick<Props, 't'>) {
@@ -51,12 +52,14 @@ export function TextReview(props: TextEditor & Pick<Props, 't'>) {
   return <Proofreader t={props.t} scope={scope} source={props} />
 }
 
-function Proofreader({ source, scope, t }: { source: Source, scope?: GlossaryScope, t: Translate<Label> }) {
+function Proofreader({ source, scope, t, registerHighlight }: {
+  source: Source, scope?: GlossaryScope, t: Translate<Label>, registerHighlight?: RegisterHighlight
+}) {
   const native = 'state' in source
   const text = native ? source.state.draft : source.text
   const revision = native ? source.state.draftRev : 0
   const plain = !native || source.state.phase === 'plain'
-  const anchor = React.useRef<HTMLStyleElement>(null)
+  const anchor = React.useRef<HTMLSpanElement>(null)
   const [scan, setScan] = React.useState<Scan>()
   const [composing, setComposing] = React.useState(false)
   const [notice, notify] = React.useState<Notice>()
@@ -107,8 +110,19 @@ function Proofreader({ source, scope, t }: { source: Source, scope?: GlossarySco
     return () => window.clearTimeout(timer)
   }, [scope, native, text, revision, plain, composing])
   const active = scan && scan.scope === scope && scan.draft.revision === revision && (native || scan.draft.text === text) && plain && !composing
+  const hasHighlight = Boolean(native && active)
+  const dropHighlightRule = React.useRef<(() => void) | undefined>(undefined)
+  React.useLayoutEffect(() => () => {
+    dropHighlightRule.current?.()
+    dropHighlightRule.current = undefined
+  }, [name, registerHighlight])
+  React.useLayoutEffect(() => {
+    if (hasHighlight && !dropHighlightRule.current) {
+      dropHighlightRule.current = registerHighlight?.(name)
+    }
+  }, [hasHighlight, name, registerHighlight])
   return <>
-    <style ref={anchor}>{styles}{native && `::highlight(${name}) { background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent); }`}</style>
+    {native && <span hidden ref={anchor} />}
     {notice && <Toast key={notice.text} text={notice.text} onDone={() => notify(undefined)}
       actions={notice.undo && [{ label: t('undo'), onClick: () => {
         notify(undefined)

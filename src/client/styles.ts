@@ -18,3 +18,6 @@ export const styles = `
 .dg-context b{color:var(--dsw-alias-label-primary);font-weight:600}
 .dg-error{color:var(--dsw-alias-state-error-primary);margin-bottom:8px}
 `
+
+export const highlightRule = (name: string) =>
+  `::highlight(${name}) { background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent); }`
