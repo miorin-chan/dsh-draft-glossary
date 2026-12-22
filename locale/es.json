@@ -1,7 +1,6 @@
 {
   "meta": {
     "title": "Glosario de borradores",
-    "description": "Revisa localmente los términos escritos, pegados o dictados y elige qué correcciones aplicar.",
-    "detail": "docs/DETAIL.es.md"
+    "description": "Comprueba en su equipo los términos escritos, pegados o dictados y sugiere correcciones. El borrador solo cambia cuando usted acepta una."
   }
 }

@@ -1,7 +1,6 @@
 {
   "meta": {
     "title": "Begriffe im Entwurf",
-    "description": "Prüft getippte, eingefügte und diktierte Begriffe lokal und übernimmt nur bestätigte Änderungen.",
-    "detail": "docs/DETAIL.de.md"
+    "description": "Prüft getippte, eingefügte und diktierte Begriffe lokal und schlägt Korrekturen vor. Der Entwurf ändert sich erst, wenn Sie einen Vorschlag annehmen."
   }
 }

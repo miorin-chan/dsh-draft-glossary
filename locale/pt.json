@@ -1,7 +1,6 @@
 {
   "meta": {
     "title": "Glossário de rascunhos",
-    "description": "Verifique localmente termos digitados, colados ou ditados e escolha as correções a aplicar.",
-    "detail": "docs/DETAIL.pt.md"
+    "description": "Verifica localmente os termos digitados, colados ou ditados e sugere correções. O rascunho só muda quando você aceita uma."
   }
 }

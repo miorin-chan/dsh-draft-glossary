@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Draft glossary",
-    "description": "Check terms locally as you type, paste or dictate and choose which suggestions to apply.",
-    "detail": "docs/DETAIL.en.md"
+    "description": "Checks terms you type, paste or dictate on your device and suggests corrections. Your draft changes only when you accept one.",
+    "detail": "docs/DETAIL.md"
   }
 }

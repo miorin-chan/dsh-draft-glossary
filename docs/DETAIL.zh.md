@@ -1,3 +1,1 @@
-检查 **github** 上的项目 → 检查 **GitHub** 上的项目
-
-悬停在标记处查看建议和来源，点输入栏中的数字可批量校对。
+[查看使用指南](https://github.com/miorin-chan/dsh-draft-glossary/blob/main/README.zh.md)
