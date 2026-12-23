@@ -79,13 +79,9 @@ export function resolveGlossaryAcronyms(
     if (isProjectableAcronym(target)) bucket.entries.push(target)
   }
 
-  const extraLayers: AcronymLayer[] = []
-  if (layers.global.entries.length || layers.global.disabled.length) {
-    extraLayers.push({ source: 'global', entries: layers.global.entries, disabled: layers.global.disabled, applyExcluded: false })
-  }
-  if (layers.workspace.entries.length || layers.workspace.disabled.length) {
-    extraLayers.push({ source: 'workspace', entries: layers.workspace.entries, disabled: layers.workspace.disabled, applyExcluded: false })
-  }
+  const extraLayers: AcronymLayer[] = (['global', 'workspace'] as const)
+    .filter(source => layers[source].entries.length || layers[source].disabled.length)
+    .map(source => ({ source, ...layers[source], applyExcluded: false }))
 
   return baseEnabled
     ? resolveDefaultAcronyms({ projected, extraLayers })
@@ -109,16 +105,11 @@ export function compileDraftIndex(rules: readonly EffectiveRule[], baseEnabled: 
     match(text: string): TermMatch[] {
       const explicit = glossary.match(text)
       if (!acronyms) return explicit
-      const patches = matchSpacedAcronyms(text, acronyms, { preselect: true })
-      if (!patches.length) return explicit
-
-      const extra: TermMatch[] = []
-      for (const patch of patches) {
-        if (patch.to === undefined) continue
-        if (explicit.some(item => item.start < patch.end && patch.start < item.end)) continue
+      const extra: TermMatch[] = matchSpacedAcronyms(text, acronyms, { preselect: true }).flatMap(patch => {
+        if (patch.to === undefined || explicit.some(item => item.start < patch.end && patch.start < item.end)) return []
         const from = text.slice(patch.start, patch.end)
-        if (from === patch.to) continue
-        extra.push({
+        if (from === patch.to) return []
+        return [{
           start: patch.start,
           end: patch.end,
           from,
@@ -126,10 +117,9 @@ export function compileDraftIndex(rules: readonly EffectiveRule[], baseEnabled: 
           source: toTermSource(patch.meta?.source),
           preselect: patch.preselect !== false,
           ...(patch.meta?.ruleKey ? { muteKey: patch.meta.ruleKey } : {}),
-        })
-      }
-      if (!extra.length) return explicit
-      return [...explicit, ...extra].sort((a, b) => a.start - b.start || a.end - b.end)
+        }]
+      })
+      return extra.length ? [...explicit, ...extra].sort((a, b) => a.start - b.start || a.end - b.end) : explicit
     },
   }
 }
