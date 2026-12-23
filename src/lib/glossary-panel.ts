@@ -158,7 +158,6 @@ export function createGlossaryPanel(ui: GlossaryUi) {
         if (controller.signal.aborted) return
         if (next.workspaceId !== body.workspaceId) throw new Error()
         setCatalog(next)
-        if (next.termsOnly) { setTab('terms'); setExampleEdit(undefined) }
         setPage(0)
         if (body.action === 'update') {
           const same = data && next.base.name === data.base.name && next.base.updatedAt === data.base.updatedAt
@@ -196,7 +195,7 @@ export function createGlossaryPanel(ui: GlossaryUi) {
       }
     }
     function saveExamples(change: ExampleChange) {
-      if (locked || !data || data.termsOnly) return
+      if (locked || !data) return
       try {
         void request(exampleRequest(data, change))
       } catch (failure) {
@@ -400,11 +399,11 @@ export function createGlossaryPanel(ui: GlossaryUi) {
 
     return h(KnobsPanel, {
       scope: 'draft-glossary', className: 'draft-glossary', heading: t('glossTitle'), styles, after: edit && editor(edit),
-    }, catalog && scopeRow(catalog), catalog && !catalog.termsOnly && h(SegmentedControl<typeof tab>, {
+    }, catalog && scopeRow(catalog), catalog && h(SegmentedControl<typeof tab>, {
       id: tabId, label: t('glossTitle'), value: tab, className: 'draft-glossary-tabs', disabled: writing,
       options: [{ value: 'terms', label: t('termTab') }, { value: 'examples', label: t('exampleTab') }],
       onChange: next => { setTab(next); setExampleEdit(undefined); setEdit(undefined); clearFeedback() },
-    }), h('div', catalog && !catalog.termsOnly ? { role: 'tabpanel', id: `${tabId}-${tab}-panel`, 'aria-labelledby': `${tabId}-${tab}` } : null,
+    }), h('div', { role: 'tabpanel', id: `${tabId}-${tab}-panel`, 'aria-labelledby': `${tabId}-${tab}` },
       tab === 'examples' && data ? h(ExamplePanel, {
         key: scope, t, data, scopeLabel, locked, writing, feedback, edit: exampleEdit, save: saveExamples,
         query: exampleQuery, setQuery: setExampleQuery,

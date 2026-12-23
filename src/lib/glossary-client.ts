@@ -18,7 +18,6 @@ type GlossaryRequest = ManagerRequest | CheckRequest | ResolveRequest
 
 export type GlossaryCatalog = Omit<GlossaryView, 'base'> & {
   base: Pick<GlossaryView['base'], 'name' | 'updatedAt' | 'count' | 'enabled'>
-  termsOnly?: true
 }
 
 export interface GlossaryScope extends GlossaryVersion {
@@ -80,7 +79,7 @@ function vocabularyItem(value: unknown): value is VocabularyItem {
 
 // A draft only needs the effective rules. A management response must also
 // describe the inherited layer and every scope the user can switch to.
-export async function readGlossaryResponse(action: GlossaryRequest['action'], response: Response): Promise<GlossaryCatalog | GlossaryVersion | ResolvedGlossary> {
+export async function readGlossaryResponse(action: GlossaryRequest['action'], response: Response) {
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => undefined)
     const code = response.status === 403 ? 'denied'
@@ -107,12 +106,6 @@ export async function readGlossaryResponse(action: GlossaryRequest['action'], re
     || vocabulary.some(({ text, source }) => source === 'workspace' ? !workspaceId || !selected.includes(text)
       : !(workspaceId === null ? selected : globalSelected).includes(text))) throw new Error('unavailable')
   try {
-    // The client can reload independently of the host. Only a completely absent
-    // group means terms-only support. Never treat a partial example list as empty.
-    if (action !== 'saveExamples' && !('examples' in result || 'globalExamples' in result || 'excludedExamples' in result)) {
-      return { workspaceId, version, rules, inherited, workspaces, base, selected, excluded, globalSelected, vocabulary,
-        termsOnly: true, examples: [], globalExamples: [], excludedExamples: [] } satisfies GlossaryCatalog
-    }
     const examples = validateExamples(result.examples)
     const globalExamples = validateExamples(result.globalExamples)
     const excludedExamples = validateExcludedExamples(result.excludedExamples)

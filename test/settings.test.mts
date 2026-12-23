@@ -37,16 +37,6 @@ test('the manager accepts complete catalogs and rejects malformed layers and dis
   for (const action of ['list', 'save', 'saveExamples', 'base', 'update'] as const) {
     assert.deepEqual(await readGlossaryResponse(action, Response.json(view)), view)
   }
-  const { examples, globalExamples, excludedExamples, ...terms } = view
-  for (const action of ['list', 'save', 'base', 'update'] as const) {
-    assert.deepEqual(await readGlossaryResponse(action, Response.json(terms)), {
-      ...terms, termsOnly: true, examples: [], globalExamples: [], excludedExamples: [],
-    })
-  }
-  await assert.rejects(readGlossaryResponse('saveExamples', Response.json(terms)), /unavailable/)
-  for (const partial of [{ examples }, { globalExamples }, { excludedExamples }]) {
-    await assert.rejects(readGlossaryResponse('list', Response.json({ ...terms, ...partial })), /unavailable/)
-  }
   for (const invalid of [
     { rules: [{ from: 'ai模型', to: false }] }, { rules: [{ ...view.rules[0], previous: true }] },
     { rules: [{ ...view.rules[0], to: 'AI模型' }] }, { inherited: [{ ...inherited[0], source: 'unknown' }] },
