@@ -1,5 +1,6 @@
 import type { InputActions } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { CompiledTerms, TermMatch } from './glossary.js'
+import type { TermMatch } from '@miorin/text-morphisms/glossary'
+import type { DraftIndex } from './acronyms.js'
 
 export interface Draft {
   text: string
@@ -10,10 +11,10 @@ export interface Draft {
 // with the same marker repeated to their original UTF-16 length.
 export const atom = '\ufffc'
 
-export function suggestions(index: CompiledTerms, text: string) {
+export function suggestions(index: DraftIndex, text: string) {
   const result: TermMatch[] = []
   for (const part of text.matchAll(/[^\ufffc]+/gu)) {
-    for (const match of index.match(part[0])) {
+    for (const match of index(part[0])) {
       result.push({ ...match, start: part.index + match.start, end: part.index + match.end })
     }
   }

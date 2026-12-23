@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Button, Checkbox, Modal, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { glossaryRequest, refreshGlossary, sessionWorkspace, useGlossary, verifyGlossary, type GlossaryScope } from '../lib/glossary-client.js'
-import { mutedRule, termKey, type TermMatch } from '../lib/glossary.js'
+import { mutedRule, termKey, type TermMatch } from '@miorin/text-morphisms/glossary'
 import { applySelection, applyTextSelection, atom, rebaseIgnored, suggestions, visibleMatches, type TextEditor } from '../lib/review.js'
 import { project, rangesFor, highlight } from './surface.js'
 import type { Label } from './labels.js'
@@ -26,12 +26,10 @@ interface Continuation { text: string, version: string, checked: TermMatch[] }
 interface Notice { text: string, undo?: () => Promise<unknown> }
 
 async function disable(scope: GlossaryScope, item: TermMatch, signal: AbortSignal) {
-  const { workspaceId, version, index } = scope
+  const { workspaceId, version } = scope
   const current = await glossaryRequest({ action: 'list', workspaceId }, signal)
   if (current.version !== version) throw new Error('changed')
-  // Spaced acronyms carry an explicit muteKey (e.g. "a p i") so muting the spaced form
-  // leaves unspaced casing rules intact. Catalogue mixed phrases fall back to the compact key.
-  const key = item.muteKey ?? (index.has(item.from) ? termKey(item.from) : termKey(item.from).replace(' ', ''))
+  const key = item.muteKey ?? termKey(item.from)
   const rule = mutedRule(current.rules, key)
   const saved = await glossaryRequest({ action: 'save', workspaceId, version,
     rules: [rule, ...current.rules.filter(entry => termKey(entry.from) !== key)] }, signal)

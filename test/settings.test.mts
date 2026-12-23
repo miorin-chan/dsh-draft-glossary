@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mutedRule } from '../lib/glossary.js'
+import { mutedRule } from '@miorin/text-morphisms/glossary'
 import { readGlossaryResponse } from '../lib/glossary-client.js'
 import { glossaryLabels, glossaryText } from '../lib/glossary-labels.js'
 import { changeGlossaryRule, editSelection, glossaryPage, glossaryRows, toggleExclusion } from '../lib/glossary-panel.js'
@@ -48,9 +48,10 @@ test('the manager accepts complete catalogs and rejects malformed layers and dis
   }
   const local = { ...view, workspaceId: 'w1', globalSelected: ['Atlas'], vocabulary: [{ text: 'Atlas', source: 'global' }] }
   assert.deepEqual(await readGlossaryResponse('list', Response.json(local)), local)
-  const resolved = { ...version, rules: inherited }
+  const resolved = { ...version, rules: inherited, baseEnabled: false }
   assert.deepEqual(await readGlossaryResponse('check', Response.json(version)), version)
   assert.deepEqual(await readGlossaryResponse('resolve', Response.json(resolved)), resolved)
+  await assert.rejects(readGlossaryResponse('resolve', Response.json({ ...version, rules: inherited })), /unavailable/)
   await assert.rejects(readGlossaryResponse('check', Response.json({ version: 'v1' })), /unavailable/)
   await assert.rejects(readGlossaryResponse('resolve', Response.json(view)), /unavailable/)
 })

@@ -6,11 +6,12 @@ import type { SessionHeader } from '@deepseek-ai/dsh-session-persistence'
 import type { Domain, DomainGlobalSpec, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { resolveGlossaryAcronyms, type ResolvedAcronymCatalogue } from './acronyms.js'
 import {
-  GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, mergeTerms, mutedRule, personalReferences, termKey, termMatches,
-  validateSpellings, validateTerms, vocabularyFor, type EffectiveRule, type PersonalReferences, type Rule, type VocabularyItem,
-} from './glossary.js'
+  compileTerms, mergeTerms, mutedRule, personalReferences, termKey, termMatches, vocabularyFor,
+  type EffectiveRule, type GlossaryRequest, type GlossaryViews, type Rule, type VocabularyItem,
+} from '@miorin/text-morphisms/glossary'
+import { acronymView } from './acronyms.js'
+import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateSpellings, validateTerms } from './glossary.js'
 import {
   bundledGlossary, currentSource, parseSource, prepareSource, updateSource,
   type Source, type SourceInfo, type StoredSource,
@@ -23,13 +24,12 @@ export interface GlossaryVersion {
 
 export interface ResolvedGlossary extends GlossaryVersion {
   rules: EffectiveRule[]
-  baseEnabled?: boolean
+  baseEnabled: boolean
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'miorin/draft-glossary/personal-references'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<PersonalReferences | undefined>
-    'miorin/draft-glossary/acronyms'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<ResolvedAcronymCatalogue | undefined>
+    'miorin/glossary/resolve'(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews | undefined>
   }
 }
 
@@ -63,8 +63,7 @@ interface GlossaryStore {
 }
 
 interface OpenGlossary extends GlossaryStore {
-  references(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<PersonalReferences>
-  acronyms(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<ResolvedAcronymCatalogue>
+  resolve(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews>
   close(): Promise<void>
 }
 
@@ -174,7 +173,7 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
       workspaceId, version,
       workspaces: ctx.workspaceRegistry.list().map(({ id, title, path }) => ({ id, title, path })),
       rules, selected, excluded, globalSelected: workspaceId === null ? [] : global.selected,
-      vocabulary: vocabularyFor(effective, global.selected, workspace.selected, workspace.excluded),
+      vocabulary: vocabularyFor(effective, global.selected, workspace.selected, workspace.excluded, VOCABULARY_LIMIT),
       inherited: mergeTerms(defaults, workspaceId === null ? [] : global.rules, []),
       base: { ...base.info, enabled: global.enabled },
     }
@@ -201,24 +200,16 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     return { workspaceId, ...read(workspaceId), global }
   }
 
-  async function references(sessionId: string, signal = lifetime.signal, workspaceId?: string) {
+  async function resolve({ sessionId, workspaceId, acronyms, references }: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
     signal.throwIfAborted()
     const id = sessionId === '' && workspaceId === undefined ? null : workspaceId
-    const state = await resolveScope(sessionId, id, signal)
-    const { workspace } = state
-    const rules = mergeTerms(state.defaults, state.global.rules, workspace.rules)
-    return personalReferences(rules, vocabularyFor(rules, state.global.selected, workspace.selected, workspace.excluded))
-  }
-
-  async function acronyms(sessionId: string, signal = lifetime.signal, workspaceId?: string): Promise<ResolvedAcronymCatalogue> {
-    signal.throwIfAborted()
-    const id = sessionId === '' && workspaceId === undefined ? null : workspaceId
-    const state = await resolveScope(sessionId, id, signal)
-    const rules = mergeTerms(state.defaults, state.global.rules, state.workspace.rules)
-    const resolved = resolveGlossaryAcronyms(rules, state.global.enabled)
+    const { defaults, global, workspace } = await resolveScope(sessionId, id, signal)
+    const rules = mergeTerms(defaults, global.rules, workspace.rules)
+    const index = compileTerms(rules)
     return Object.freeze({
-      entries: Object.freeze(resolved.entries.map(item => Object.freeze(item))),
-      disabled: Object.freeze([...resolved.disabled]),
+      ...(acronyms && { acronyms: acronymView(rules, global.enabled, index.cycles, text => index.scan(text).ranges) }),
+      ...(references && { references: personalReferences(index,
+        vocabularyFor(rules, global.selected, workspace.selected, workspace.excluded, VOCABULARY_LIMIT, index.cycles)) }),
     })
   }
 
@@ -281,7 +272,7 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
   }
 
   return {
-    run, references, acronyms,
+    run, resolve,
     async close() {
       lifetime.abort()
       await tail
@@ -379,6 +370,13 @@ export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy'>, s
 }
 
 export function registerGlossary(ctx: Context) {
+  // Only an absent provider yields undefined. Cordis serial also skips null and false.
+  let open: (() => Promise<OpenGlossary>) | undefined
+  ctx.on('miorin/glossary/resolve', async (request, signal) => {
+    signal.throwIfAborted()
+    if (!open) fail('unavailable')
+    return (await open()).resolve(request, signal)
+  })
   ctx.inject(['storageDomain', 'workspaceRegistry', 'sessionPersistence'], function glossary(scope) {
     // Register immediately, sharing one open across callers. The previous plugin
     // may still own the domain during reload, so a failed open must be retryable.
@@ -395,20 +393,12 @@ export function registerGlossary(ctx: Context) {
       if (closed || !instance) fail('unavailable')
       return instance
     }
+    open = service
     const store: GlossaryStore = { async run(input, signal) { return (await service()).run(input, signal) } }
     scope.effect(() => async () => {
+      open = undefined
       closed = true
       await (await ready)?.close()
-    })
-    scope.on('miorin/draft-glossary/personal-references', async (sessionId, signal, workspaceId) => {
-      if (signal?.aborted) return
-      try { return await (await service()).references(sessionId, signal, workspaceId) }
-      catch { return undefined }
-    })
-    scope.on('miorin/draft-glossary/acronyms', async (sessionId, signal, workspaceId) => {
-      if (signal?.aborted) return
-      try { return await (await service()).acronyms(sessionId, signal, workspaceId) }
-      catch { return undefined }
     })
     scope.inject(['connection'], child => {
       child.effect(() => child.connection.fetch.register(glossaryRoute(store)))

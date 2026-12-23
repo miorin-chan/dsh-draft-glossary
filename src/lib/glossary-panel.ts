@@ -1,10 +1,8 @@
 import * as React from 'react'
 import type * as Primitives from '@deepseek-ai/dsh-client-ui-primitives'
 import { KnobRow, KnobsPanel, KNOBS_DANGER_CLASS, KNOBS_PREVIEW_CLASS } from '@miorin/dsh-plugin-knobs-ui'
-import {
-  GLOBAL_VOCABULARY_LIMIT, VOCABULARY_LIMIT, TERM_LENGTH, TERM_LIMIT, TERM_WORDS, cycleKeys, mutedRule,
-  termKey, termMatches, validateTerms, type EffectiveRule, type Rule,
-} from './glossary.js'
+import { cycleKeys, mutedRule, termKey, termMatches, type EffectiveRule, type Rule } from '@miorin/text-morphisms/glossary'
+import { GLOBAL_VOCABULARY_LIMIT, VOCABULARY_LIMIT, TERM_LENGTH, TERM_LIMIT, TERM_WORDS, validateTerms } from './glossary.js'
 import { glossaryRequest, type GlossaryCatalog, type ManagerRequest } from './glossary-client.js'
 import type { GlossaryLabel, glossaryText } from './glossary-labels.js'
 

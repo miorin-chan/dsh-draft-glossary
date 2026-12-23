@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { TermMatch } from '../lib/glossary.js'
+import type { TermMatch } from '@miorin/text-morphisms/glossary'
 
 interface Hovered { item: TermMatch, rect: DOMRect }
 

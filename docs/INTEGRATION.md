@@ -5,7 +5,7 @@
 包名 `@miorin/dsh-draft-glossary`，组件 ID `dsh-draft-glossary`。
 Web 客户端使用 `conversation.input.right` 与 `plugins.bundle.config`，不占用语音入口。
 键入、粘贴和听写都由宿主写入草稿。插件订阅 `useInput`，在普通编辑状态下检查可编辑文字，输入法组字期间暂停。
-Host 的 `POST /api/draft-glossary` 按会话解析词库（解析与退避边界见[可选的个人术语参考](#可选的个人术语参考)），
+Host 的 `POST /api/draft-glossary` 按会话解析词库（见[作用域与只读查询](#作用域与只读查询)），
 客户端编译词条并在本地匹配。
 草稿不进入请求。
 
@@ -54,63 +54,60 @@ Host 验证工作区是否存在。`text` 仅在本地用于匹配，应用前�
 `replace` 同步核对编辑器身份、实时文字与长度限制，再一次性提交整段替换，拒绝写入时返回 `false`。
 选区、撤销和持久化由编辑器负责。
 
-## 可选的个人术语参考
+## 本地校对步骤
 
-按[产品设计](../DESIGN.md#同一词库两种用途)，独立的口述润色插件在 Host 侧使用 Cordis `serial`。
-只有用户明确开启参考术语后才请求，每次按当前会话取得一次只读快照。
-调用方负责说明会交给哪个模型，并确认授权是否包括原话中没有出现的随附词。
-选词本身不授权外发。
+`@miorin/text-morphisms/glossary` 负责规则分层、编译、匹配与个人参考筛选。
+Host 提供生效规则、版本与 `baseEnabled`。客户端按版本编译一次，按原文片段扫描。
+`scan(text)` 在同一次最长匹配中产生候选和占用区间。
+`glossarySuggestionsMorphism` 将候选转为补丁，`spacedAcronymsMorphism` 从同一片段提取完整缩写，
+跳过与占用区间相交的补丁。
+草稿按起点汇总两步结果。两步均读取原文，`preselect` 只决定预览初始勾选。
+`meta.ruleKey` 决定停用键。例如停用 `A P I` 仍可校对 `api` 的大小写，停用基础库的 `IP 地址` 则指向原词条 `IP地址`。
+
+## 作用域与只读查询
+
+口述润色在 Host 侧用 Cordis `serial` 按需请求视图。
+每次查询只解析一次会话归属，合并和编译一次生效规则。
+请求体只含作用域和所需视图。正文留在调用方，取消信号作为第二个参数传递。
 
 ```ts
-type Source = 'global' | 'workspace'
-interface PersonalReferences {
-  match(text: string): readonly { from: string, to: string, source: Source }[]
-  readonly vocabulary: readonly { text: string, source: Source }[]
-}
+import type { GlossaryRequest, GlossaryViews } from '@miorin/text-morphisms/glossary'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'miorin/draft-glossary/personal-references'(
-      sessionId: string, signal?: AbortSignal, workspaceId?: string,
-    ): Promise<PersonalReferences | undefined>
-    'miorin/draft-glossary/acronyms'(
-      sessionId: string, signal?: AbortSignal, workspaceId?: string,
-    ): Promise<{ readonly entries: readonly { readonly term: string, readonly source: string }[], readonly disabled: readonly string[] } | undefined>
+    'miorin/glossary/resolve'(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews | undefined>
   }
 }
 
-const refs = await ctx.serial('miorin/draft-glossary/personal-references', sessionId, signal, workspaceId)
-const matches = refs?.match(transcript) ?? []
-const vocabulary = refs?.vocabulary ?? []
+const views = await ctx.serial('miorin/glossary/resolve', {
+  sessionId, workspaceId, acronyms: mergeEnabled, references: personalTermsEnabled,
+}, signal)
 ```
 
-`miorin/draft-glossary/acronyms` 与 `personal-references` 共用完全相同的会话归属与退避校验，
-返回当前作用域合并后的只读缩写词表（基础库开启时汇聚 `@miorin/cs-ai-acronyms`、
-基础词库投影与个人全局/工作区缩写及停用保护掩码；基础库关闭时仅汇聚个人层），
-供口述润色链路在纯本地执行单字符缩写合并而不外发给模型。
+- `acronyms` 包含生效缩写、停用掩码和 `protectedRanges(text)`。
+  基础库开启时使用公共缩写、基础术语投影及个人层，关闭时仅用个人层。
+  按 `global`、`workspace` 的顺序交给 `@miorin/cs-ai-acronyms` 合并。
+  缩写步骤用 `resolveRef('acronyms', 'active')` 取得该视图，每次在当步实际输入中定位保护区间。
+- `references` 仅在用户开启额外参考时请求。
+  `match(text)` 同步检查模型步实际输入，按规则去重后只取需修改的个人命中。
+  `vocabulary` 包含用户选定、在当前范围可随附的标准写法，即使正文未提到也可返回。
+  两类结果都带来源。调用方负责外发授权、发送范围与容量取舍。
 
-`match` 在本机同步检查完整转写，不保存转写，不向管理路由传递文本。
-它复用草稿的完整规则、边界和最长匹配，保留基础库、标准写法、停用项和跨层循环对原文的保护。
-匹配完成后只取有修改建议的个人命中。同一规则多次命中仅保留第一次的原文和建议，不在建议上继续匹配。
-`vocabulary` 与转写无关，只含实际可随附的标准写法。
-两类结果都带来源，供调用方排序、去重和按预算取舍。
-
-有会话时由 Host 判定工作区，附带的工作区 ID 必须与会话归属一致。
-`workspaceRegistry` 未命中的会话须经 `sessionPersistence.stat` 确认为有效会话才回落到个人全局；在当前 DSH 中，
-当前 Host 进程刚创建、尚未落盘的空白会话已受 `stat` 的进程内可见性契约覆盖。
-两处均未命中（如未知、已关闭未落盘或跨进程尚未落盘的会话）时，原生校对与个人参考均保持保守退避（路由返回 `unavailable`、
-参考返回空），不把归属不明的会话回退到全局层，避免绕过工作区排除、泄露全局随附词或把停用误写入全局。
+会话所属工作区由 Host 判定，附带的 `workspaceId` 必须与会话一致。
+`workspaceRegistry` 未命中的会话须经 `sessionPersistence.stat` 确认为有效会话才使用个人全局。
 独立编辑器用空 `sessionId` 和已注册的 `workspaceId`。
-确认没有工作区时才省略独立编辑器的 `workspaceId`，与未加入工作区的有效会话一样只取个人全局。
-归属未知时调用方跳过查询。插件停用、会话不可解析、工作区冲突、读取失败或取消时可以没有结果。
-调用方仍应遵循自身的取消信号。
+确认没有工作区时省略 `workspaceId`，归属待定时暂缓查询。
+
+插件加载时注册事件，首次查询才打开词库。
+没有提供方时 `serial` 返回 `undefined`，调用方可使用公共目录。
+已注册但服务不可用、读取失败或作用域冲突时请求抛错。
+空目录是合法结果，保留用户的停用选择。Cordis 会跳过 `null` 或 `false`，因此两者都无法表示提供方故障。
+调用方按取消信号结束当前操作。
 
 ## 存储与管理
 
-插件独占 `qwen3_glossary` v1。
-千问 `ab36704` 移交前与口述整理 `27e3cd0` 的全局对象、`workspaces` 表及两源或四源快照可原位使用。
-切换前卸载或停用仍打开这个域的旧实现。打开时不重写记录，按来源取较新的内置或已下载版本。
-手动更新只下载公开数据，整批验证后才提交。
+插件独占 `qwen3_glossary` v1，个人全局使用全局对象，工作区使用 `workspaces` 表。
+按来源取较新的内置或已下载版本。手动更新只下载公开数据，整批验证后才提交。
 来源和许可见[第三方声明](../THIRD-PARTY-NOTICES.md)。
 
 每层最多 1,000 条规则。`to: null` 遮盖继承项。停用本层自定义词条时可另存 `previous` 以恢复原值。

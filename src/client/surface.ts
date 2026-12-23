@@ -1,6 +1,6 @@
 import type { InputState } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { atom } from '../lib/review.js'
-import type { TermMatch } from '../lib/glossary.js'
+import type { TermMatch } from '@miorin/text-morphisms/glossary'
 
 interface Leaf { node: Text, start: number, end: number }
 

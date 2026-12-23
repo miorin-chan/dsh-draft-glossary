@@ -9,8 +9,6 @@ Review suggestions before applying them.
 
 Works with DeepSeek Harness’s native composer as well as compatible ACP and Sideby Note editors.
 No microphone, speech plugin or model is required.
-If an older Qwen or dictation plugin still manages the glossary, disable that version first.
-Draft glossary reads the existing data in place.
 
 Run `pnpm install` in the source checkout to build it.
 In **Plugins** > **Add plugin**, choose this directory or use `install_bundle` for it.
@@ -24,7 +22,10 @@ In the native composer, you can also hover over the highlighted `github`.
 Accept it, ignore just that occurrence, or disable the rule for this workspace.
 Outside a workspace, disabling a rule changes your global preferences.
 
-The preview shows all suggestions in context. Only capitalization changes start checked.
+The preview shows all suggestions in context.
+Capitalization changes and standard acronym merges start checked.
+For example, `A P I` becomes `API` when you apply the suggestion.
+If you add `A P I settings` as a spelling, that phrase stays intact and other occurrences of `A P I` remain eligible.
 Choose the occurrences to change, then select **Apply**.
 Closing the preview leaves pending suggestions unapplied.
 In the native composer, a batch spanning lines or reference chips may take multiple Undo steps.
@@ -49,7 +50,9 @@ Workspace choices fill the eight slots first.
 Check the list by source and use **Manage list** to exclude or restore a global spelling in one workspace.
 **Stop including** keeps the proofreading rule.
 
-Turn on **Use personal terms** in **Dictation refinement** to use references.
+Dictation refinement uses the same local acronym rules.
+If merging runs before the model, the text it receives includes those merges.
+Turn on **Use personal terms** in **Dictation refinement** to include extra references.
 Matching personal rules may reach the model even when you stop including the spelling.
 **The selected model may receive included spellings with every refinement, even if you never say them.**
 Dictation refinement controls permission and how many references fit.

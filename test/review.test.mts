@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compileTerms, mergeTerms } from '../lib/glossary.js'
+import { mergeTerms } from '@miorin/text-morphisms/glossary'
+import { compileDraftIndex } from '../lib/acronyms.js'
 import { applySelection, applyTextSelection, atom, planEdits, rebaseIgnored, suggestions, visibleMatches } from '../lib/review.js'
 
-const index = compileTerms(mergeTerms([{ from: 'github', to: 'GitHub' }], [{ from: '猫屋', to: 'Cat House' }], []))
+const index = compileDraftIndex(mergeTerms([{ from: 'github', to: 'GitHub' }], [{ from: '猫屋', to: 'Cat House' }], []), true)
+
+test('an editor atom splits both local steps and offsets their patches in the original text', () => {
+  const text = `🙂A P${atom}I 和 github${atom}查 A P I。`
+  const matches = suggestions(index, text)
+  assert.deepEqual(matches.map(m => [text.slice(m.start, m.end), m.to, m.muteKey]), [
+    ['github', 'GitHub', 'github'], ['A P I', 'API', 'a p i'],
+  ])
+})
 
 test('batch edits use UTF-16 detect coordinates and never copy decorators or newlines into plain text', () => {
   const text = `🙂github 猫屋${atom}github\n猫屋和github`

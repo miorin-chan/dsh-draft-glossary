@@ -340,7 +340,7 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
     Highlight: FakeHighlight,
     CSS: { highlights },
     BroadcastChannel: undefined,
-    fetch: async () => new Response(JSON.stringify({ workspaceId: null, version: 'v1', rules }), {
+    fetch: async () => new Response(JSON.stringify({ workspaceId: null, version: 'v1', rules, baseEnabled: true }), {
       status: 200, headers: { 'Content-Type': 'application/json' },
     }),
   })
