@@ -73,6 +73,9 @@ declare module '@deepseek-ai/cordis' {
     'miorin/draft-glossary/personal-references'(
       sessionId: string, signal?: AbortSignal, workspaceId?: string,
     ): Promise<PersonalReferences | undefined>
+    'miorin/draft-glossary/acronyms'(
+      sessionId: string, signal?: AbortSignal, workspaceId?: string,
+    ): Promise<{ readonly entries: readonly { readonly term: string, readonly source: string }[], readonly disabled: readonly string[] } | undefined>
   }
 }
 
@@ -80,6 +83,11 @@ const refs = await ctx.serial('miorin/draft-glossary/personal-references', sessi
 const matches = refs?.match(transcript) ?? []
 const vocabulary = refs?.vocabulary ?? []
 ```
+
+`miorin/draft-glossary/acronyms` 与 `personal-references` 共用完全相同的会话归属与退避校验，
+返回当前作用域合并后的只读缩写词表（基础库开启时汇聚 `@miorin/cs-ai-acronyms`、
+基础词库投影与个人全局/工作区缩写及停用保护掩码；基础库关闭时仅汇聚个人层），
+供口述润色链路在纯本地执行单字符缩写合并而不外发给模型。
 
 `match` 在本机同步检查完整转写，不保存转写，不向管理路由传递文本。
 它复用草稿的完整规则、边界和最长匹配，保留基础库、标准写法、停用项和跨层循环对原文的保护。

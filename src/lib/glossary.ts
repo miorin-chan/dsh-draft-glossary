@@ -37,6 +37,8 @@ export interface TermMatch {
   to: string
   source: TermSource
   preselect: boolean
+  /** Explicit normalized key written when the user mutes this match (e.g. `"a p i"` for spaced acronyms). */
+  muteKey?: string
 }
 
 export interface CompiledTerms {

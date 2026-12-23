@@ -29,9 +29,9 @@ async function disable(scope: GlossaryScope, item: TermMatch, signal: AbortSigna
   const { workspaceId, version, index } = scope
   const current = await glossaryRequest({ action: 'list', workspaceId }, signal)
   if (current.version !== version) throw new Error('changed')
-  // A catalogue phrase like IP地址 may also match IP 地址. An explicit
-  // spaced preference, when present, is a distinct rule.
-  const key = index.has(item.from) ? termKey(item.from) : termKey(item.from).replace(' ', '')
+  // Spaced acronyms carry an explicit muteKey (e.g. "a p i") so muting the spaced form
+  // leaves unspaced casing rules intact. Catalogue mixed phrases fall back to the compact key.
+  const key = item.muteKey ?? (index.has(item.from) ? termKey(item.from) : termKey(item.from).replace(' ', ''))
   const rule = mutedRule(current.rules, key)
   const saved = await glossaryRequest({ action: 'save', workspaceId, version,
     rules: [rule, ...current.rules.filter(entry => termKey(entry.from) !== key)] }, signal)

@@ -6,6 +6,7 @@ import type { SessionHeader } from '@deepseek-ai/dsh-session-persistence'
 import type { Domain, DomainGlobalSpec, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { resolveGlossaryAcronyms, type ResolvedAcronymCatalogue } from './acronyms.js'
 import {
   GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, mergeTerms, mutedRule, personalReferences, termKey, termMatches,
   validateSpellings, validateTerms, vocabularyFor, type EffectiveRule, type PersonalReferences, type Rule, type VocabularyItem,
@@ -22,11 +23,13 @@ export interface GlossaryVersion {
 
 export interface ResolvedGlossary extends GlossaryVersion {
   rules: EffectiveRule[]
+  baseEnabled?: boolean
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
     'miorin/draft-glossary/personal-references'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<PersonalReferences | undefined>
+    'miorin/draft-glossary/acronyms'(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<ResolvedAcronymCatalogue | undefined>
   }
 }
 
@@ -61,6 +64,7 @@ interface GlossaryStore {
 
 interface OpenGlossary extends GlossaryStore {
   references(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<PersonalReferences>
+  acronyms(sessionId: string, signal?: AbortSignal, workspaceId?: string): Promise<ResolvedAcronymCatalogue>
   close(): Promise<void>
 }
 
@@ -206,6 +210,18 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     return personalReferences(rules, vocabularyFor(rules, state.global.selected, workspace.selected, workspace.excluded))
   }
 
+  async function acronyms(sessionId: string, signal = lifetime.signal, workspaceId?: string): Promise<ResolvedAcronymCatalogue> {
+    signal.throwIfAborted()
+    const id = sessionId === '' && workspaceId === undefined ? null : workspaceId
+    const state = await resolveScope(sessionId, id, signal)
+    const rules = mergeTerms(state.defaults, state.global.rules, state.workspace.rules)
+    const resolved = resolveGlossaryAcronyms(rules, state.global.enabled)
+    return Object.freeze({
+      entries: Object.freeze(resolved.entries.map(item => Object.freeze(item))),
+      disabled: Object.freeze([...resolved.disabled]),
+    })
+  }
+
   async function run(input: unknown, signal = lifetime.signal): Promise<GlossaryResult> {
     signal.throwIfAborted()
     lifetime.signal.throwIfAborted()
@@ -218,7 +234,12 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
         if (workspaceId !== id || version !== state.version) fail('changed')
         return { workspaceId, version }
       }
-      return { workspaceId, version: state.version, rules: mergeTerms(state.defaults, state.global.rules, state.workspace.rules) }
+      return {
+        workspaceId,
+        version: state.version,
+        rules: mergeTerms(state.defaults, state.global.rules, state.workspace.rules),
+        baseEnabled: state.global.enabled,
+      }
     }
     if (id !== null && !validId(id)) fail('invalid')
     if (action === 'list') return list(id)
@@ -260,7 +281,7 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
   }
 
   return {
-    run, references,
+    run, references, acronyms,
     async close() {
       lifetime.abort()
       await tail
@@ -382,6 +403,11 @@ export function registerGlossary(ctx: Context) {
     scope.on('miorin/draft-glossary/personal-references', async (sessionId, signal, workspaceId) => {
       if (signal?.aborted) return
       try { return await (await service()).references(sessionId, signal, workspaceId) }
+      catch { return undefined }
+    })
+    scope.on('miorin/draft-glossary/acronyms', async (sessionId, signal, workspaceId) => {
+      if (signal?.aborted) return
+      try { return await (await service()).acronyms(sessionId, signal, workspaceId) }
       catch { return undefined }
     })
     scope.inject(['connection'], child => {

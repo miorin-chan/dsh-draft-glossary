@@ -1,7 +1,8 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type * as ReactModule from 'react'
+import { compileDraftIndex } from './acronyms.js'
 import {
-  GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, compileTerms, termKey,
+  GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, termKey,
   type CompiledTerms, type EffectiveRule, type Rule, type VocabularyItem,
 } from './glossary.js'
 import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary-host.js'
@@ -93,8 +94,13 @@ export async function readGlossaryResponse(action: GlossaryRequest['action'], re
   if (action === 'check') return { workspaceId, version } satisfies GlossaryVersion
   if (!Array.isArray(rules)) throw new Error('unavailable')
   if (action === 'resolve') {
-    if (!rules.every(effectiveRule)) throw new Error('unavailable')
-    return { workspaceId, version, rules } satisfies ResolvedGlossary
+    if (!rules.every(effectiveRule) || ('baseEnabled' in result && typeof result.baseEnabled !== 'boolean')) {
+      throw new Error('unavailable')
+    }
+    return {
+      workspaceId, version, rules,
+      ...(typeof result.baseEnabled === 'boolean' && { baseEnabled: result.baseEnabled }),
+    } satisfies ResolvedGlossary
   }
   if (!rules.every(rule) || !Array.isArray(inherited) || !inherited.every(effectiveRule)
     || !Array.isArray(workspaces) || !workspaces.every(workspace) || !baseInfo(base)) throw new Error('unavailable')
@@ -148,10 +154,11 @@ export function useGlossary(
           workspaceId: sessionId ? workspaceId ?? undefined : workspaceId }, controller.signal)
         if (controller.signal.aborted) return
         if ((!sessionId || workspaceId) && result.workspaceId !== workspaceId) { set(undefined); return }
-        const { version, rules } = result
+        const { version, rules, baseEnabled } = result
+        const includeBase = baseEnabled ?? rules.some(entry => entry.source === 'base')
         set(prev => prev?.version === version && prev.sessionId === sessionId
           && prev.projection === workspaceId && prev.workspaceId === result.workspaceId ? prev
-          : { sessionId, workspaceId: result.workspaceId, projection: workspaceId, version, index: compileTerms(rules) })
+          : { sessionId, workspaceId: result.workspaceId, projection: workspaceId, version, index: compileDraftIndex(rules, includeBase) })
       } catch {
         if (!controller.signal.aborted) set(undefined)
       }
