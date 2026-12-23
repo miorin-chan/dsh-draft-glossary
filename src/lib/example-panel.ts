@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useId, useMemo, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { KnobRow, KNOBS_DANGER_CLASS, KNOBS_PREVIEW_CLASS } from '@miorin/dsh-plugin-knobs-ui'
 import { EXAMPLE_LENGTH, EXAMPLE_LIMIT, exampleKey, PINNED_LIMIT, type EffectiveExample } from '@miorin/text-morphisms/glossary'
+import { candidateStyles, createCandidatePanel, type CandidateProps } from './candidate-panel.js'
 import { exampleGroups, exampleRemoval, previewExamples, type ExampleChange, type ExampleEdit } from './example-manager.js'
 import type { GlossaryCatalog } from './glossary-client.js'
 import type { GlossaryLabel, glossaryText } from './glossary-labels.js'
@@ -18,9 +19,11 @@ interface ExampleProps {
   edit?: ExampleEdit
   begin(value?: ExampleEdit): void
   save(change: ExampleChange): void
+  review: CandidateProps['review']
 }
 
 export const exampleStyles = `
+${candidateStyles}
 .draft-glossary-examples .draft-glossary-bar{padding-block:6px}
 .draft-glossary-examples h5{margin:12px 0 4px;font-size:13.5px;line-height:20px;font-weight:500}
 .draft-glossary-examples h5+div.knobs-preview{margin:0 0 6px}
@@ -40,7 +43,9 @@ type SectionProps = Pick<ExampleProps, 't' | 'locked'> & {
   title: string, hint?: string, items: Item[], row(item: Item): ReactNode
 }
 
-export function createExamplePanel({ Button, Input, Tag, Modal, Checkbox, isMobileDevice }: GlossaryUi) {
+export function createExamplePanel(ui: GlossaryUi) {
+  const { Button, Input, Tag, Modal, Checkbox, isMobileDevice } = ui
+  const CandidatePanel = createCandidatePanel(ui)
   function Section({ t, title, hint, items, row, locked }: SectionProps) {
     const [page, setPage] = useState(0)
     const size = 25, last = Math.max(0, Math.ceil(items.length / size) - 1)
@@ -57,7 +62,7 @@ export function createExamplePanel({ Button, Input, Tag, Modal, Checkbox, isMobi
           h(Button, { variant: 'outline', size: 'sm', disabled: locked || index === last, onClick: () => setPage(index + 1) }, t('glossNext')))))
   }
 
-  return function ExamplePanel({ t, data, scopeLabel, query, setQuery, locked, writing, feedback, edit, begin, save }: ExampleProps) {
+  return function ExamplePanel({ t, data, scopeLabel, query, setQuery, locked, writing, feedback, edit, begin, save, review }: ExampleProps) {
     const formId = useId()
     const { pinned, dynamic, excluded, used } = useMemo(() => exampleGroups(data, query), [data, query])
     const filtering = !!query.trim()
@@ -140,6 +145,7 @@ export function createExamplePanel({ Button, Input, Tag, Modal, Checkbox, isMobi
     }
 
     return h('div', { className: 'draft-glossary-examples' },
+      data.workspaceId !== null && h(CandidatePanel, { t, workspaceId: data.workspaceId, scopeLabel, locked, review }),
       h('div', { className: 'draft-glossary-bar' },
         h(Input, { className: 'draft-glossary-search', value: query, 'aria-label': t('exampleSearch'), placeholder: t('exampleSearch'),
           onChange: event => setQuery(event.target.value) }),

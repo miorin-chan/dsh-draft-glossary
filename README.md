@@ -65,6 +65,14 @@ Each scope holds up to 500 sentences of 96 Unicode code points each.
 Pin up to two for priority in every refinement. Workspace pins take precedence.
 Unpin a sentence to use it only when relevant, or exclude an inherited one locally.
 
+With **Dictation refinement** installed, you can enable candidate collection in a workspace's **Examples** tab.
+It starts off. The local review list holds up to 100 short sentences from dictation sent in the native composer.
+A highlight marks later edits and a double underline marks wording you restored.
+Ask the agent to review candidates and add useful examples, or select sentences to import or discard yourself.
+The reviewing agent sees the candidate text.
+Unselected sentences remain until reviewed, even if you turn collection off.
+When the list fills up, review some entries to make room.
+
 Turn on **Use examples** in **Dictation refinement** separately.
 The selected model can then receive complete sentences, including any you add later.
 

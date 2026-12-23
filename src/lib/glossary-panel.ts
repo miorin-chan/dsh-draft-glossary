@@ -5,7 +5,7 @@ import { cycleKeys, EXAMPLE_LENGTH, EXAMPLE_LIMIT, mutedRule, PINNED_LIMIT, term
 import { exampleRequest, type ExampleChange, type ExampleEdit } from './example-manager.js'
 import { createExamplePanel, exampleStyles } from './example-panel.js'
 import { GLOBAL_VOCABULARY_LIMIT, VOCABULARY_LIMIT, TERM_LENGTH, TERM_LIMIT, TERM_WORDS, validateTerms } from './glossary.js'
-import { glossaryRequest, type GlossaryCatalog, type ManagerRequest } from './glossary-client.js'
+import { candidateRequest, glossaryRequest, type CandidateReview, type GlossaryCatalog, type ManagerRequest } from './glossary-client.js'
 import type { GlossaryLabel, glossaryText } from './glossary-labels.js'
 
 export type GlossaryUi = Pick<typeof Primitives, 'Button' | 'Modal' | 'Menu' | 'IconChevronDownOutlineRegular' | 'Input' | 'Switch' | 'Tag' | 'SegmentedControl' | 'Checkbox'>
@@ -124,7 +124,7 @@ export function createGlossaryPanel(ui: GlossaryUi) {
     const [query, setQuery] = useState('')
     const [page, setPage] = useState(0)
     const [edit, setEdit] = useState<Edit>()
-    const [pending, setPending] = useState<ManagerRequest['action'] | undefined>('list')
+    const [pending, setPending] = useState<ManagerRequest['action'] | 'reviewCandidates' | undefined>('list')
     const [error, setError] = useState<keyof typeof errors>()
     const [notice, setNotice] = useState<'glossCurrent' | 'glossUpdated' | 'glossSaved'>()
     const current = useRef<RequestState | undefined>(undefined)
@@ -184,6 +184,29 @@ export function createGlossaryPanel(ui: GlossaryUi) {
       return () => current.current?.controller.abort()
     }, [])
 
+    // Share the write lock with the scope picker and the example editor. Candidate
+    // revisions are independent, so only an import needs a fresh catalog version.
+    async function review(body: CandidateReview) {
+      if (current.current || locked || scope !== body.workspaceId) throw new Error('unavailable')
+      const controller = new AbortController()
+      current.current = { controller, writing: true }
+      setPending(body.action)
+      clearFeedback()
+      let next
+      try {
+        next = await candidateRequest(body, controller.signal)
+        controller.signal.throwIfAborted()
+      } finally {
+        current.current = undefined
+        setPending(undefined)
+      }
+      if ('accept' in body) {
+        setExampleQuery('')
+        load(scope)
+      }
+      return next
+    }
+
     function save(key: string | undefined, entry: Rule | null, select?: boolean) {
       if (locked || !data) return
       try {
@@ -220,7 +243,8 @@ export function createGlossaryPanel(ui: GlossaryUi) {
     const scopeName = scope === null ? t('glossGlobal') : workspace?.title || workspace?.path || scope
     const scopeLabel = workspace?.path && workspace.path !== scopeName ? `${scopeName} · ${workspace.path}` : scopeName
     const maximum = scope === null ? GLOBAL_VOCABULARY_LIMIT : VOCABULARY_LIMIT
-    const status = pending === 'update' ? 'glossUpdating' : writing ? 'glossSaving' : pending ? 'loading' : notice
+    const status = pending === 'reviewCandidates' ? undefined : pending === 'update' ? 'glossUpdating'
+      : writing ? 'glossSaving' : pending ? 'loading' : notice
     const exampleError = tab === 'examples' && (error === 'invalid' ? 'exampleInvalidHint' : error === 'duplicate' ? 'exampleDuplicate' : undefined)
     const feedback = error ? h('div', { id: `${formId}-error`, role: 'alert', className: 'draft-glossary-feedback' },
       t(exampleError || errors[error], { length: TERM_LENGTH, words: TERM_WORDS, limit: TERM_LIMIT, maximum,
@@ -405,7 +429,7 @@ export function createGlossaryPanel(ui: GlossaryUi) {
       onChange: next => { setTab(next); setExampleEdit(undefined); setEdit(undefined); clearFeedback() },
     }), h('div', { role: 'tabpanel', id: `${tabId}-${tab}-panel`, 'aria-labelledby': `${tabId}-${tab}` },
       tab === 'examples' && data ? h(ExamplePanel, {
-        key: scope, t, data, scopeLabel, locked, writing, feedback, edit: exampleEdit, save: saveExamples,
+        key: scope, t, data, scopeLabel, locked, writing, feedback, edit: exampleEdit, save: saveExamples, review,
         query: exampleQuery, setQuery: setExampleQuery,
         begin: value => { setExampleEdit(value); clearFeedback() },
       }) : h(Fragment, null, data && scope === null && baseRow(data), data && vocabularyRows(data),

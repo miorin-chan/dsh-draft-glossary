@@ -2,7 +2,7 @@ import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/cl
 import type * as ReactModule from 'react'
 import { termKey, type EffectiveRule, type Example, type Rule, type VocabularyItem } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
-import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateExamples, validateExcludedExamples } from './glossary.js'
+import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateCandidateList, validateExamples, validateExcludedExamples } from './glossary.js'
 import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary-host.js'
 
 export type ManagerRequest =
@@ -15,6 +15,9 @@ export type ManagerRequest =
 type CheckRequest = GlossaryVersion & { action: 'check', sessionId: string }
 type ResolveRequest = { action: 'resolve', sessionId: string, workspaceId?: string | null }
 type GlossaryRequest = ManagerRequest | CheckRequest | ResolveRequest
+export type CandidateReview = { action: 'reviewCandidates', workspaceId: string, version: string }
+  & ({ enabled: boolean } | { accept: string[] } | { reject: string[] })
+type CandidateRequest = { action: 'listCandidates', workspaceId: string } | CandidateReview
 
 export type GlossaryCatalog = Omit<GlossaryView, 'base'> & {
   base: Pick<GlossaryView['base'], 'name' | 'updatedAt' | 'count' | 'enabled'>
@@ -77,16 +80,20 @@ function vocabularyItem(value: unknown): value is VocabularyItem {
   return record(value) && typeof value.text === 'string' && (value.source === 'global' || value.source === 'workspace')
 }
 
-// A draft only needs the effective rules. A management response must also
-// describe the inherited layer and every scope the user can switch to.
-export async function readGlossaryResponse(action: GlossaryRequest['action'], response: Response) {
+async function readResponse(response: Response): Promise<unknown> {
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => undefined)
     const code = response.status === 403 ? 'denied'
       : record(error) && typeof error.error === 'string' ? error.error : 'unavailable'
     throw Object.assign(new Error(code), { code })
   }
-  const result: unknown = await response.json()
+  return response.json()
+}
+
+// A draft only needs the effective rules. A management response must also
+// describe the inherited layer and every scope the user can switch to.
+export async function readGlossaryResponse(action: GlossaryRequest['action'], response: Response) {
+  const result = await readResponse(response)
   if (!record(result)) throw new Error('unavailable')
   const { workspaceId, version, rules, inherited, base, workspaces } = result
   if ((workspaceId !== null && typeof workspaceId !== 'string') || typeof version !== 'string') throw new Error('unavailable')
@@ -117,16 +124,26 @@ export async function readGlossaryResponse(action: GlossaryRequest['action'], re
   }
 }
 
+function post(body: GlossaryRequest | CandidateRequest, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(body.action === 'update' ? 25000 : 8000)
+  return fetch(new URL('api/draft-glossary', document.baseURI), {
+    method: 'POST', mode: 'same-origin', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+    body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+}
+
+export async function candidateRequest(body: CandidateRequest, signal?: AbortSignal) {
+  const list = validateCandidateList(await readResponse(await post(body, signal)))
+  if (list.workspaceId !== body.workspaceId) throw new Error('unavailable')
+  if ('accept' in body) notifyGlossary()
+  return list
+}
+
 export function glossaryRequest(body: ManagerRequest, signal?: AbortSignal): Promise<GlossaryCatalog>
 export function glossaryRequest(body: ResolveRequest, signal?: AbortSignal): Promise<ResolvedGlossary>
 export function glossaryRequest(body: CheckRequest, signal?: AbortSignal): Promise<GlossaryVersion>
 export async function glossaryRequest(body: GlossaryRequest, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(body.action === 'update' ? 25000 : 8000)
-  const response = await fetch(new URL('api/draft-glossary', document.baseURI), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-    body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  })
-  const result = await readGlossaryResponse(body.action, response)
+  const result = await readGlossaryResponse(body.action, await post(body, signal))
   if (['save', 'saveExamples', 'base', 'update'].includes(body.action)) notifyGlossary()
   return result
 }

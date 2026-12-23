@@ -15,6 +15,7 @@ import {
   type GlossaryVersion, type GlossaryView, type ResolvedGlossary,
 } from '../lib/glossary-host.js'
 import { bundledGlossary } from '../lib/glossary-source.js'
+import { CANDIDATE_LIMIT, validateCandidateList, type Candidate } from '../lib/glossary.js'
 import { compileTerms, type Example, type Rule } from '@miorin/text-morphisms/glossary'
 
 type Store = Pick<Awaited<ReturnType<typeof openGlossary>>, 'run'>
@@ -155,8 +156,8 @@ test('standalone editors resolve and recheck an explicit workspace without infer
   await save(store, null, [term('github', 'Github')])
   await save(store, 'a', [term('github', null)])
   const read = (workspaceId: unknown) => store.run({ action: 'resolve', sessionId: '', workspaceId })
-  const a = await read('a')
-  assert.deepEqual(a, await resolve(store, 'sa'))
+  const a = await resolve(store, 'sa')
+  assert.deepEqual(await read('a'), a)
   assert.deepEqual(await read(null), await resolve(store, 'single'))
   await assert.rejects(read(undefined), { code: 'invalid' })
   await assert.rejects(read('/a'), { code: 'invalid' })
@@ -246,7 +247,7 @@ test('installing a release keeps personal spellings, masks and the disabled sett
   })
   const global = await save(store, null, [term('github', 'Github')])
   await save(store, 'a', [term('qwen', null)])
-  const off = await store.run({ action: 'base', enabled: false, workspaceId: null, version: global.version })
+  const off = await view(store, { action: 'base', enabled: false, workspaceId: null, version: global.version })
   const before = await resolve(store, 'sa')
   const tool = glossaryTool(ctx, store)
   const result = JSON.parse(await tool.execute({ action: 'update', scope: 'global', version: off.version }, execution()))
@@ -801,6 +802,235 @@ test('a session moving during an asynchronous example read cannot receive the ol
   await assert.rejects(tool.execute({ action: 'listExamples', scope: 'workspace' }, execution('workspace-write')), { code: 'changed' })
 })
 
+const sentence = (text: string): Candidate => ({ text, source: 'raw', edits: [], restored: [] })
+const collection = (...candidates: Candidate[]) => ({ action: 'collectCandidates', sessionId: 'sa', workspaceId: 'a', candidates })
+const inbox = async (store: Store, workspaceId = 'a') => validateCandidateList(await store.run({ action: 'listCandidates', workspaceId }))
+const review = (version: string, change: object) => ({ action: 'reviewCandidates', workspaceId: 'a', version, ...change })
+const enable = async (store: Store) => validateCandidateList(await store.run(review((await inbox(store)).version, { enabled: true })))
+
+test('collection is opt-in per workspace, requires a real session and keeps only final sentence offsets across reloads', async t => {
+  const { ctx, state } = fixture(t)
+  const store = await openGlossary(ctx)
+  const route = glossaryRoute(store)
+  const post = async (body: unknown, status = 200) => {
+    const response = await route.fetch(request(body))
+    assert.equal(response.status, status)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    return response.json()
+  }
+  const status = { action: 'candidateStatus', workspaceId: 'a', sessionId: 'sa' }
+  const final: Candidate = { text: '🙂请保留绘画。', source: 'polished', edits: [[2, 3], [5, 7], [8, 8]], restored: [[5, 7]] }
+  const body = collection(final, sentence('Café API。'), sentence('Cafe\u0301   API。'))
+  const original = await list(store, 'a')
+  assert.deepEqual(await post(status), { enabled: false })
+  assert.deepEqual(await post(body), { accepted: 0 })
+  assert.equal(state.writes, 0)
+  const initial = await inbox(store)
+  const active = validateCandidateList(await post(review(initial.version, { enabled: true })))
+  assert.deepEqual(await post({ ...status, sessionId: '' }), { enabled: true })
+  assert.deepEqual(await post({ ...status, sessionId: 'sb' }, 409), { error: 'changed' })
+  assert.deepEqual(await post({ ...status, sessionId: 'sb', workspaceId: 'b' }), { enabled: false })
+  for (const action of ['candidateStatus', 'collectCandidates', 'listCandidates', 'reviewCandidates']) {
+    assert.deepEqual(await post({ ...body, workspaceId: null, action }, 400), { error: 'invalid' })
+  }
+  for (const sessionId of ['', null, undefined]) assert.deepEqual(await post({ ...body, sessionId }, 400), { error: 'invalid' })
+  assert.deepEqual(await post({ ...body, sessionId: 'sb' }, 409), { error: 'changed' })
+  assert.deepEqual(await post({ ...body, sessionId: 'missing' }, 503), { error: 'unavailable' })
+  assert.deepEqual(await post(body), { accepted: 2 })
+  assert.deepEqual(await post(body), { accepted: 0 })
+  assert.equal(state.writes, 2)
+  const pending = validateCandidateList(await post({ action: 'listCandidates', workspaceId: 'a' }))
+  assert.notEqual(pending.version, active.version)
+  assert.deepEqual(pending.candidates.map(({ id, ...item }) => item), body.candidates.slice(0, 2))
+  assert.deepEqual(await post(review(active.version, { enabled: false }), 409), { error: 'changed' })
+  assert.deepEqual(await list(store, 'a'), original)
+  assert.deepEqual((await store.resolve(exampleRequest('sa'), t.signal)).examples?.search(final.text), [])
+  assert.deepEqual((await inbox(store, 'b')).candidates, [])
+  await store.close()
+  const reopened = await openGlossary(ctx)
+  assert.deepEqual(await inbox(reopened), pending)
+  await reopened.close()
+})
+
+test('invalid batches fail atomically and the host drops sensitive sentences before storage', async t => {
+  const { ctx, state } = fixture(t)
+  const store = await openGlossary(ctx)
+  t.after(() => store.close())
+  const active = await enable(store)
+  const valid = sentence('🙂'.repeat(96))
+  for (const change of [{ text: '一\n句' }, { text: '中'.repeat(97) }, { text: ' ' }, { text: ' x' }, { source: 'other' },
+    { original: 'raw transcript' }, { id: 'client' }, { edits: null }, { edits: [[0, 1]] }, { edits: [[0, 193]] },
+    { edits: [[-1, 0]] }, { edits: [[2, 0]] }, { edits: [[0, 4], [2, 4]] }, { restored: [[2.5, 4]] }, { restored: [[0]] }]) {
+    const result = await glossaryRoute(store).fetch(request(collection(valid, { ...valid, ...change } as Candidate)))
+    assert.equal(result.status, 400)
+    assert.deepEqual(await result.json(), { error: 'invalid' })
+  }
+  await assert.rejects(store.run(collection(...Array(25).fill(valid))), { code: 'limit' })
+  assert.equal(state.writes, 1)
+  assert.deepEqual(await inbox(store), active)
+  const unsafe = ['密码是示例', 'Authorization: Bearer example', 'API_KEY=example', 'sk-' + 'x'.repeat(10),
+    'ｐａｓｓｗｏｒｄ=example', 'to\u200Bken=example', 'demo@example.org', 'https://example.org', '/Users/test/private', '123 4567 8912']
+  assert.deepEqual(await store.run(collection(...unsafe.map(sentence), valid)), { accepted: 1 })
+  const pending = await inbox(store)
+  assert.deepEqual(pending.candidates.map(row => row.text), [valid.text])
+  const [item] = pending.candidates
+  for (const change of [{ workspaceId: null }, { version: '' }, { enabled: 1 }, { candidates: [valid] },
+    { candidates: [{ ...item, id: '' }] }, { candidates: [item, item] }, { candidates: [item, { ...item, id: 'another' }] }]) {
+    assert.throws(() => validateCandidateList({ ...pending, ...change }), /invalid|duplicate/)
+  }
+})
+
+test('queued collections recheck session ownership and consent, and concurrent saves merge the latest inbox', async t => {
+  const { ctx, spaces, state } = fixture(t)
+  const store = await openGlossary(ctx)
+  t.after(() => store.close())
+  const active = await enable(store)
+  const batch = collection(sentence('第一句。'))
+  await assert.rejects(store.run(batch, t.signal, async () => {
+    spaces[0].sessionIds = []
+    spaces[1].sessionIds.push('sa')
+  }), { code: 'changed' })
+  spaces[1].sessionIds.pop()
+  spaces[0].sessionIds.push('sa')
+  const [, skipped] = await Promise.all([store.run(review(active.version, { enabled: false })), store.run(batch)])
+  assert.deepEqual(skipped, { accepted: 0 })
+  assert.deepEqual((await inbox(store)).candidates, [])
+  assert.equal(state.writes, 2)
+  await enable(store)
+  const version = (await list(store, 'a')).version
+  let saving!: Promise<GlossaryView>
+  await store.run(batch, t.signal, async () => {
+    saving = view(store, { action: 'save', workspaceId: 'a', version, rules: [standard('Atlas')] })
+  })
+  const saved = await saving
+  await store.run(collection(sentence('第二句。')), t.signal, async () => {
+    saving = view(store, { action: 'saveExamples', workspaceId: 'a', version: saved.version, examples: [pin('固定。')], excludedExamples: [] })
+  })
+  assert.deepEqual((await saving).rules, saved.rules)
+  assert.deepEqual((await inbox(store)).candidates.map(row => row.text), ['第一句。', '第二句。'])
+  const results = await Promise.all([store.run(collection(sentence('第三句。'))), store.run(collection(sentence('第三句。')))])
+  assert.deepEqual(results, [{ accepted: 1 }, { accepted: 0 }])
+  const before = await inbox(store)
+  const edited: Candidate = { ...sentence('第三句。'), edits: [[1, 2]] }
+  assert.deepEqual(await store.run(collection(edited, sentence(edited.text))), { accepted: 1 })
+  const updated = await inbox(store)
+  assert.notEqual(updated.version, before.version)
+  assert.equal(updated.candidates.length, 3)
+  assert.deepEqual(updated.candidates[2], { ...edited, id: before.candidates[2].id })
+})
+
+test('review commits one atomic append, preserving pins, exclusions, pending rows and unrelated edits', async t => {
+  const { ctx, state } = fixture(t)
+  const store = await openGlossary(ctx)
+  t.after(() => store.close())
+  await enable(store)
+  const texts = ['保留固定。', '要接收。', '要舍弃。', '留待审阅。']
+  await store.run(collection(...texts.map(sentence)))
+  const { version, candidates } = await inbox(store)
+  const [fixed, accept, reject, later] = candidates
+  await saveExamples(store, null, [pin('全局排除。')])
+  await save(store, 'a', [standard('Local')])
+  const before = await saveExamples(store, 'a', [pin(fixed.text)], ['全局排除。'])
+  const batch = review(version, { accept: [fixed.id, accept.id], reject: [reject.id], enabled: false })
+  const writes = state.writes
+  for (const change of [{}, { enabled: null }, { accept: 'wrong' }, { accept: ['unknown'] }, { reject: [accept.id, accept.id] },
+    { accept: [reject.id], reject: [reject.id] }]) await assert.rejects(store.run(review(version, change)), { code: 'invalid' })
+  state.rejectWrite = true
+  await assert.rejects(store.run(batch), /disk full/)
+  assert.deepEqual(await list(store, 'a'), before)
+  assert.deepEqual((await inbox(store)).candidates, candidates)
+  assert.equal(state.writes, writes)
+  state.rejectWrite = false
+  const results = await Promise.allSettled([store.run(batch), store.run(batch)])
+  assert.equal(results[0].status, 'fulfilled')
+  assert.ok(results[1].status === 'rejected' && results[1].reason.code === 'changed')
+  assert.equal(state.writes, writes + 1)
+  const pending = await inbox(store)
+  assert.equal(pending.enabled, false)
+  assert.deepEqual(pending.candidates, [later])
+  const after = await list(store, 'a')
+  assert.notEqual(after.version, before.version)
+  assert.deepEqual(after, { ...before, version: after.version, examples: [pin(fixed.text), { text: accept.text }] })
+  await enable(store)
+  assert.deepEqual(await store.run(collection(sentence(accept.text))), { accepted: 0 })
+})
+
+test('the bounded inbox retains existing rows and example overflow rolls back the entire review', async t => {
+  const { ctx } = fixture(t)
+  const store = await openGlossary(ctx)
+  t.after(() => store.close())
+  await enable(store)
+  for (let offset = 0; offset < CANDIDATE_LIMIT; offset += 24) {
+    await store.run(collection(...Array.from({ length: 24 }, (_, i) => sentence(`候选句 ${offset + i}`))))
+  }
+  const current = await inbox(store)
+  assert.equal(current.candidates.length, CANDIDATE_LIMIT)
+  assert.equal(current.candidates[0].text, '候选句 0')
+  assert.deepEqual(await store.run(collection(sentence('满额。'))), { accepted: 0 })
+  const saved = await saveExamples(store, 'a', Array.from({ length: 500 }, (_, i) => ({ text: `例句 ${i}` })))
+  const ids = current.candidates.map(row => row.id)
+  await assert.rejects(store.run(review(current.version, { accept: [ids[0]], reject: ids.slice(1), enabled: false })), { code: 'exampleLimit' })
+  assert.deepEqual(await inbox(store), current)
+  await store.run(review(current.version, { reject: ids }))
+  assert.deepEqual((await inbox(store)).candidates, [])
+  assert.deepEqual(await list(store, 'a'), saved)
+})
+
+test('only the workspace candidate tool discloses pending sentences and one approval covers the exact review', async t => {
+  const { ctx, spaces } = fixture(t)
+  const store = await openGlossary(ctx)
+  t.after(() => store.close())
+  await enable(store)
+  await store.run(collection(...['动态候选。', '舍弃候选。', '未选候选。'].map(sentence)))
+  const tool = glossaryTool(ctx, store)
+  const call = async (args: object, mode = 'workspace-write', session = 'sa') =>
+    JSON.parse(await tool.execute({ scope: 'workspace', ...args }, execution(mode, session, t.signal)))
+  const read = { action: 'listCandidates' }
+  const { version, candidates } = await inbox(store)
+  const [first, second, later] = candidates
+  const batch = { action: 'reviewCandidates', version, accept: [first.id], reject: [second.id] }
+  for (const mode of ['workspace-write', 'danger-full-access']) {
+    assert.deepEqual(await call(read, mode), { version, candidates })
+    assert.deepEqual((await call(read, mode, 'sb')).candidates, [])
+    for (const action of ['list', 'listExamples']) assert.doesNotMatch(JSON.stringify(await call({ action }, mode)), /候选/)
+    for (const args of [read, batch]) {
+      await assert.rejects(call({ ...args, scope: 'global' }, mode), { code: 'invalid' })
+      await assert.rejects(call({ ...args, enabled: false }, mode), { code: 'invalid' })
+    }
+  }
+  await assert.rejects(call(batch), { code: 'denied' })
+  await assert.rejects(call(read, 'read-only'), { code: 'denied' })
+  const requests: { reason: string, displayReason: Record<string, string> }[] = []
+  let during = () => {}
+  let decision = 'rejected'
+  ctx.provide('approval', { async request(req: typeof requests[number]) { requests.push(req); during(); return decision } })
+  await assert.rejects(call({ ...batch, reject: batch.accept }), { code: 'invalid' })
+  assert.equal(requests.length, 0)
+  await assert.rejects(call(batch), { code: 'denied' })
+  decision = 'allowed-once'
+  during = () => { spaces[0].sessionIds = []; spaces[1].sessionIds.push('sa') }
+  await assert.rejects(call(batch), { code: 'changed' })
+  spaces[0].sessionIds.push('sa')
+  spaces[1].sessionIds.pop()
+  assert.deepEqual(await call(read), { version, candidates })
+  during = () => { batch.accept[0] = later.id }
+  const result = await call(batch)
+  assert.equal(requests.length, 3)
+  assert.doesNotMatch(requests[2].reason, /候选/)
+  assert.equal(Object.keys(requests[2].displayReason).length, 8)
+  assert.match(requests[2].displayReason.zh, /当前工作区.*动态例句.*\+ 动态候选。\n− 舍弃候选。/)
+  assert.doesNotMatch(requests[2].displayReason.zh, /未选候选/)
+  const pending = await inbox(store)
+  assert.deepEqual(result, { version: pending.version, remaining: 1 })
+  assert.deepEqual(pending.candidates, [later])
+  assert.equal(pending.enabled, true)
+  assert.deepEqual((await list(store, 'a')).examples, [{ text: first.text }])
+  await assert.rejects(call(batch), { code: 'changed' })
+  await call({ ...batch, version: pending.version, reject: [] }, 'danger-full-access')
+  assert.equal(requests.length, 3)
+  assert.deepEqual((await inbox(store)).candidates, [])
+})
+
 test('failed initialization releases the domain and the next requests share one retry', async t => {
   const { ctx, state } = fixture(t)
   state.locked = true
@@ -903,10 +1133,10 @@ test('desktop owner route, independent same-name workspaces, durable reload and 
   assert.deepEqual(await corrections(a), ['LegacyTool'])
   assert.deepEqual(await corrections(b), ['GitHub', 'LegacyTool'])
   const personal = pin('在侧边栏里管理会话。')
-  const sentence = '把截图发到当前会话里。'
+  const example = '把截图发到当前会话里。'
   await saveExamples(store, null, [personal])
-  await saveExamples(store, a.id, [pin(sentence)], [personal.text])
-  await saveExamples(store, a.id, [{ text: sentence }], [personal.text])
+  await saveExamples(store, a.id, [pin(example)], [personal.text])
+  await saveExamples(store, a.id, [{ text: example }], [personal.text])
   await view(store, { action: 'save', workspaceId: null, version: (await list(store)).version,
     rules: [term('global', 'Global')], selected: ['Global'] })
   await view(store, { action: 'save', workspaceId: a.id, version: (await list(store, a.id)).version,
@@ -918,22 +1148,30 @@ test('desktop owner route, independent same-name workspaces, durable reload and 
   await tool.execute({ action: 'put', scope: 'workspace', from: 'canvas', to: 'Canvas', version: (await list(store, b.id)).version }, exec)
   const version = (await list(store, b.id)).version
   await tool.execute({ action: 'saveExamples', scope: 'workspace', version, examples: [pin('另一个项目的例句。')] }, exec)
+  const initial = await inbox(store, b.id)
+  await store.run({ ...review(initial.version, { enabled: true }), workspaceId: b.id })
+  const pending = sentence('给这个项目找一句示例。')
+  assert.deepEqual(await store.run({ ...collection(pending), workspaceId: b.id, sessionId: b.sessionIds[0] }), { accepted: 1 })
   await mounted.dispose()
   assert.equal((await post(query)).status, 404)
   assert.equal(tools.get('draft_glossary'), undefined)
   const restarted = await ctx.plugin(registerGlossary)
+  assert.deepEqual((await inbox(store, a.id)).candidates, [])
+  const persisted = await inbox(store, b.id)
+  assert.equal(persisted.enabled, true)
+  assert.deepEqual(persisted.candidates.map(({ id, ...item }) => item), [pending])
   const vocabulary = async (ws: Workspace) => (await ctx.serial(event, referenceRequest(ws.sessionIds[0]), t.signal))?.references?.vocabulary
   assert.deepEqual(await vocabulary(a), [{ text: 'Apple', source: 'workspace' }])
   assert.deepEqual(await vocabulary(b), [{ text: 'Global', source: 'global' }])
   const project = await list(store, a.id)
-  assert.deepEqual(project.examples, [{ text: sentence }])
+  assert.deepEqual(project.examples, [{ text: example }])
   assert.deepEqual(project.globalExamples, [personal])
   assert.deepEqual(project.excludedExamples, [personal.text])
   const examples = async (ws: Workspace) => (await ctx.serial(event, exampleRequest(ws.sessionIds[0]), t.signal))?.examples
   assert.deepEqual((await examples(a))?.pinned, [])
-  assert.deepEqual((await examples(a))?.search('把绘画作品发到当前绘画里'), [sentence])
+  assert.deepEqual((await examples(a))?.search('把绘画作品发到当前绘画里'), [example])
   assert.deepEqual((await examples(b))?.pinned, ['另一个项目的例句。', personal.text])
-  assert.deepEqual((await examples(b))?.search(sentence), [])
+  assert.deepEqual((await examples(b))?.search(example), [])
   assert.deepEqual(await corrections(b), ['GitHub', 'LegacyTool'])
   for (const [ws, expected] of [[a, 'Apple'], [b, 'Canvas']] as const) {
     const result = await resolve(store, ws.sessionIds[0])

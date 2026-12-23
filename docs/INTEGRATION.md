@@ -153,3 +153,25 @@ const body = { action: 'save', workspaceId, version, rules: [{ from: 'Atlas', to
 仅按用户明确要求以 `vocabulary` 设置 `selected` 或 `excluded`，工具不修改输入框，也不能授权发送。
 用 `listExamples` 读取本层例句，按用户要求合并改动后，以 `saveExamples` 携带版本和本层完整例句数组保存。
 工作区工具不返回继承句与排除键，保存时保留原有排除项。
+
+## 工作区听写候选
+
+同一条管理路由接受下列操作。候选与例句在同一个工作区记录中原子保存，使用独立版本，按同一写队列合并。
+普通词表、例句列表和润色视图都不返回候选。
+
+| 操作 | 范围与结果 |
+| --- | --- |
+| `candidateStatus` | 按 `workspaceId` 和可选的 `sessionId` 查询 `enabled`，默认关闭。 |
+| `collectCandidates` | 携带工作区和实际会话 ID。提交前复核归属和开关，一批最多 24 句。`accepted` 包含新增和证据升级。 |
+| `listCandidates` | 返回工作区、候选 `version`、开关和带 ID 的候选。 |
+| `reviewCandidates` | 按版本一次处理互斥的 `accept`、`reject` ID 数组。接收时仅追加未重复的动态句，超限整批拒绝。管理页也可设置 `enabled`。 |
+
+单条只含 `text`、`source`（`raw` 或 `polished`）、`edits` 和 `restored`。
+两个数组都用终稿 UTF-16 左闭右开区间，删除记为空区间。
+来源表示用户后续编辑前的基线。凭据等敏感内容按特征过滤，无法保证识别所有敏感信息。
+同键候选优先保留有手改或主动换回的版本，最多 100 条。
+列表满时保留已有项。
+
+智能体工具只开放 `scope=workspace` 的 `listCandidates` 和 `reviewCandidates`，不提供采集和开关操作。
+列表只返回候选及版本。审阅提交该版本和选中的 ID，返回新版本与 `remaining`。
+宿主按整批授权，冲突后须重读。
