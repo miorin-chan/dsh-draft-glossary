@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Glossário de rascunhos",
-    "description": "Verifica localmente os termos digitados, colados ou ditados e sugere correções. O rascunho só muda quando você aceita uma."
+    "description": "Revise os termos do rascunho localmente e escolha quais correções aplicar. Salve exemplos por espaço de trabalho e autorize o envio ao modelo escolhido em “Revisão do ditado”."
   }
 }

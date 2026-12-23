@@ -1,13 +1,14 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type * as ReactModule from 'react'
-import { termKey, type EffectiveRule, type Rule, type VocabularyItem } from '@miorin/text-morphisms/glossary'
+import { termKey, type EffectiveRule, type Example, type Rule, type VocabularyItem } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
-import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT } from './glossary.js'
+import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateExamples, validateExcludedExamples } from './glossary.js'
 import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary-host.js'
 
 export type ManagerRequest =
   | { action: 'list', workspaceId: string | null }
   | { action: 'save', workspaceId: string | null, version: string, rules: Rule[], selected?: string[], excluded?: string[] }
+  | { action: 'saveExamples', workspaceId: string | null, version: string, examples: Example[], excludedExamples: string[] }
   | { action: 'base', workspaceId: null, version: string, enabled: boolean }
   | { action: 'update', workspaceId: null, version: string }
 
@@ -104,7 +105,16 @@ export async function readGlossaryResponse(action: GlossaryRequest['action'], re
     || !Array.isArray(vocabulary) || !vocabulary.every(vocabularyItem) || !spellings(vocabulary.map(item => item.text), limit)
     || vocabulary.some(({ text, source }) => source === 'workspace' ? !workspaceId || !selected.includes(text)
       : !(workspaceId === null ? selected : globalSelected).includes(text))) throw new Error('unavailable')
-  return { workspaceId, version, rules, inherited, workspaces, base, selected, excluded, globalSelected, vocabulary } satisfies GlossaryCatalog
+  try {
+    const examples = validateExamples(result.examples)
+    const globalExamples = validateExamples(result.globalExamples)
+    const excludedExamples = validateExcludedExamples(result.excludedExamples)
+    if (workspaceId === null && (globalExamples.length || excludedExamples.length)) throw new Error()
+    return { workspaceId, version, rules, inherited, workspaces, base, selected, excluded, globalSelected, vocabulary,
+      examples, globalExamples, excludedExamples } satisfies GlossaryCatalog
+  } catch {
+    throw new Error('unavailable')
+  }
 }
 
 export function glossaryRequest(body: ManagerRequest, signal?: AbortSignal): Promise<GlossaryCatalog>
@@ -117,7 +127,7 @@ export async function glossaryRequest(body: GlossaryRequest, signal?: AbortSigna
     body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   const result = await readGlossaryResponse(body.action, response)
-  if (['save', 'base', 'update'].includes(body.action)) notifyGlossary()
+  if (['save', 'saveExamples', 'base', 'update'].includes(body.action)) notifyGlossary()
   return result
 }
 

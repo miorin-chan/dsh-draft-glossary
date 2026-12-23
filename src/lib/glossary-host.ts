@@ -8,11 +8,15 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import {
-  compileTerms, mergeTerms, mutedRule, personalReferences, termKey, termMatches, vocabularyFor,
-  type EffectiveRule, type GlossaryRequest, type GlossaryViews, type Rule, type VocabularyItem,
+  EXAMPLE_LENGTH, EXAMPLE_LIMIT, PINNED_LIMIT, compileTerms, exampleKey, exampleReferences, mergeTerms, mutedRule,
+  personalReferences, termKey, termMatches, vocabularyFor,
+  type EffectiveRule, type Example, type GlossaryRequest, type GlossaryViews, type Rule, type VocabularyItem,
 } from '@miorin/text-morphisms/glossary'
 import { acronymView } from './acronyms.js'
-import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateSpellings, validateTerms } from './glossary.js'
+import {
+  GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateExamples, validateExcludedExamples,
+  validateSpellings, validateTerms,
+} from './glossary.js'
 import {
   bundledGlossary, currentSource, parseSource, prepareSource, updateSource,
   type Source, type SourceInfo, type StoredSource,
@@ -40,9 +44,15 @@ interface Preferences {
   excluded: string[]
 }
 
-export interface GlossaryView extends GlossaryVersion, Preferences {
+interface WorkspaceExamples {
+  examples: Example[]
+  excludedExamples: string[]
+}
+
+export interface GlossaryView extends GlossaryVersion, Preferences, WorkspaceExamples {
   workspaces: { id: string, title: string, path: string }[]
   globalSelected: string[]
+  globalExamples: Example[]
   vocabulary: VocabularyItem[]
   inherited: EffectiveRule[]
   base: SourceInfo & { enabled: boolean }
@@ -50,6 +60,7 @@ export interface GlossaryView extends GlossaryVersion, Preferences {
 
 interface Layer extends Preferences {
   rev: string
+  examples: Example[]
 }
 
 interface GlobalLayer extends Layer {
@@ -60,7 +71,7 @@ interface GlobalLayer extends Layer {
 type Membership = Pick<Context, 'workspaceRegistry' | 'sessionPersistence'>
 type GlossaryResult = GlossaryView | ResolvedGlossary | GlossaryVersion
 interface GlossaryStore {
-  run(input: unknown, signal?: AbortSignal): Promise<GlossaryResult>
+  run(input: unknown, signal?: AbortSignal, beforeWrite?: () => Promise<void>): Promise<GlossaryResult>
 }
 
 interface OpenGlossary extends GlossaryStore {
@@ -99,12 +110,14 @@ function preferences(value: Record<string, unknown>, isGlobal: boolean, previous
   return { rules, selected, excluded }
 }
 
-function layer(value: unknown, isGlobal = false): Layer {
-  if (!record(value) || typeof value.rev !== 'string' || !value.rev) fail('invalid')
-  return { rev: value.rev, ...preferences(value, isGlobal) }
+function layer(value: Record<string, unknown>, isGlobal: boolean): Layer {
+  if (typeof value.rev !== 'string' || !value.rev) fail('invalid')
+  const examples = value.examples === undefined ? [] : validateExamples(value.examples)
+  return { rev: value.rev, ...preferences(value, isGlobal), examples }
 }
 
-const empty: Layer = { rev: '0', rules: [], selected: [], excluded: [] }
+const empty: Layer = { rev: '0', rules: [], selected: [], excluded: [], examples: [] }
+const emptyWorkspace: Layer & WorkspaceExamples = { ...empty, excludedExamples: [] }
 const initial: GlobalLayer = { ...empty, enabled: true }
 // Keep the original Qwen plugin's domain, version and table so all layers stay in place.
 const spec = {
@@ -112,12 +125,16 @@ const spec = {
   global: {
     initial,
     schema: schema((value): GlobalLayer => {
-      if (!record(value) || typeof value.enabled !== 'boolean') fail('invalid')
+      if (!record(value) || typeof value.enabled !== 'boolean' || 'excludedExamples' in value) fail('invalid')
       const global = { ...layer(value, true), enabled: value.enabled }
       return value.snapshot ? { ...global, snapshot: parseSource(value.snapshot) } : global
     }),
   },
-  tables: { workspaces: { valueSchema: schema(layer) } },
+  tables: { workspaces: { valueSchema: schema((value): Layer & WorkspaceExamples => {
+    if (!record(value)) fail('invalid')
+    const excludedExamples = value.excludedExamples === undefined ? [] : validateExcludedExamples(value.excludedExamples)
+    return { ...layer(value, false), excludedExamples }
+  }) } },
 } satisfies DomainSpec
 
 function validId(id: unknown): id is string {
@@ -161,26 +178,27 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
 
   function read(id: string | null) {
     if (id !== null && (!validId(id) || !ctx.workspaceRegistry.get(id as WorkspaceId))) fail('changed')
-    const workspace = id === null ? empty : local.get(id) ?? empty
+    const workspace = id === null ? emptyWorkspace : local.get(id) ?? emptyWorkspace
     const version = JSON.stringify([id, base.info.name, global.rev, workspace.rev])
     return { version, workspace, defaults: global.enabled ? base.rules : [] }
   }
 
   function list(workspaceId: string | null): GlossaryView {
     const { version, workspace, defaults } = read(workspaceId)
-    const { rules, selected, excluded } = workspaceId === null ? global : workspace
+    const { rules, selected, excluded, examples } = workspaceId === null ? global : workspace
     const effective = mergeTerms(defaults, global.rules, workspace.rules)
     return {
       workspaceId, version,
       workspaces: ctx.workspaceRegistry.list().map(({ id, title, path }) => ({ id, title, path })),
       rules, selected, excluded, globalSelected: workspaceId === null ? [] : global.selected,
+      examples, excludedExamples: workspace.excludedExamples, globalExamples: workspaceId === null ? [] : global.examples,
       vocabulary: vocabularyFor(effective, global.selected, workspace.selected, workspace.excluded, VOCABULARY_LIMIT),
       inherited: mergeTerms(defaults, workspaceId === null ? [] : global.rules, []),
       base: { ...base.info, enabled: global.enabled },
     }
   }
 
-  async function saveGlobal(change: Preferences | { enabled: boolean } | { snapshot: Source }) {
+  async function saveGlobal(change: Preferences | { examples: Example[] } | { enabled: boolean } | { snapshot: Source }) {
     const updated = 'snapshot' in change ? change.snapshot : undefined
     if (updated === snapshot) return
     const prepared = updated ? prepareSource(updated) : base
@@ -201,20 +219,24 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     return { workspaceId, ...read(workspaceId), global }
   }
 
-  async function resolve({ sessionId, workspaceId, acronyms, references }: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
+  async function resolve({ sessionId, workspaceId, acronyms, references, examples }: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
     signal.throwIfAborted()
     const id = sessionId === '' && workspaceId === undefined ? null : workspaceId
     const { defaults, global, workspace } = await resolveScope(sessionId, id, signal)
+    const views = examples === true
+      ? { examples: exampleReferences(global.examples, workspace.examples, workspace.excludedExamples) } : {}
+    if (!acronyms && !references) return Object.freeze(views)
     const rules = mergeTerms(defaults, global.rules, workspace.rules)
     const index = compileTerms(rules)
     return Object.freeze({
+      ...views,
       ...(acronyms && { acronyms: acronymView(rules, global.enabled, index.cycles, text => index.scan(text).ranges) }),
       ...(references && { references: personalReferences(index,
         vocabularyFor(rules, global.selected, workspace.selected, workspace.excluded, VOCABULARY_LIMIT, index.cycles)) }),
     })
   }
 
-  async function run(input: unknown, signal = lifetime.signal): Promise<GlossaryResult> {
+  async function run(input: unknown, signal = lifetime.signal, beforeWrite?: () => Promise<void>): Promise<GlossaryResult> {
     signal.throwIfAborted()
     lifetime.signal.throwIfAborted()
     if (!record(input)) fail('invalid')
@@ -236,12 +258,15 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     if (id !== null && !validId(id)) fail('invalid')
     if (action === 'list') return list(id)
     const checkVersion = () => {
-      if (version !== read(id).version) fail('changed')
+      const current = read(id)
+      if (version !== current.version) fail('changed')
+      return current
     }
 
     // Keep downloads outside the queue. Recheck both revisions before publishing a change.
     const enqueue = (commit: () => Promise<void>) => {
       const write = tail.then(async () => {
+        if (beforeWrite) await beforeWrite()
         signal.throwIfAborted()
         lifetime.signal.throwIfAborted()
         checkVersion()
@@ -252,14 +277,26 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
       return write
     }
 
+    if (action === 'saveExamples') {
+      const { workspace } = checkVersion()
+      const examples = validateExamples(input.examples)
+      const excludedExamples = validateExcludedExamples(input.excludedExamples)
+      if (id === null) {
+        if (excludedExamples.length) fail('invalid')
+        return enqueue(() => saveGlobal({ examples }))
+      }
+      const known = new Set([...global.examples.map(item => exampleKey(item.text)), ...workspace.excludedExamples])
+      if (excludedExamples.some(key => !known.has(key))) fail('invalid')
+      return enqueue(() => local.put(id, { ...workspace, examples, excludedExamples, rev: randomUUID() }))
+    }
     if (action === 'save') {
-      checkVersion()
-      const previous = id === null ? global : read(id).workspace
+      const { workspace } = checkVersion()
+      const previous = id === null ? global : workspace
       const next = preferences(input, id === null, previous)
       if (next.selected.some(text => !previous.selected.includes(text) && !next.rules.some(rule => rule.to === text))) fail('invalid')
       const known = new Set([...global.selected, ...previous.excluded])
       if (next.excluded.some(text => !known.has(text))) fail('invalid')
-      return enqueue(() => id === null ? saveGlobal(next) : local.put(id, { rev: randomUUID(), ...next }))
+      return enqueue(() => id === null ? saveGlobal(next) : local.put(id, { ...workspace, ...next, rev: randomUUID() }))
     }
     if (id !== null) fail('invalid')
     if (action === 'base' && typeof enabled === 'boolean') {
@@ -282,7 +319,10 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
   }
 }
 
-const statuses = { invalid: 400, duplicate: 400, cycle: 400, limit: 400, vocabularyLimit: 400, changed: 409, update: 502, unavailable: 503 }
+const statuses = {
+  invalid: 400, duplicate: 400, cycle: 400, limit: 400, vocabularyLimit: 400, exampleLimit: 400, pinnedLimit: 400,
+  changed: 409, update: 502, unavailable: 503,
+}
 function errorCode(error: unknown): keyof typeof statuses {
   if (error instanceof SyntaxError) return 'invalid'
   if (record(error) && typeof error.code === 'string' && Object.hasOwn(statuses, error.code)) {
@@ -312,37 +352,45 @@ export function glossaryRoute(store: GlossaryStore): ConnectionFetchRoute {
   }
 }
 
-// Only the localized prompt contains the spellings. Keep them out of the audit reason.
+// Only the localized prompt contains personal text. Keep it out of the audit reason.
 function approvalText(global: boolean, action: string, detail: string) {
-  const actions = ['list', 'put', 'disable', 'remove', 'base', 'update', 'vocabulary', 'disableBase']
+  const actions = ['list', 'put', 'disable', 'remove', 'base', 'update', 'vocabulary', 'disableBase', 'listExamples', 'saveExamples']
   const index = actions.indexOf(action)
   if (index < 0) fail('invalid')
   const render = (scope: string, labels: string) => `${scope} · ${labels.split('|')[index]}${detail ? ` ${detail}` : ''}`
   return {
-    en: render(global ? 'Personal glossary' : 'Workspace glossary', 'Read|Set|Disable|Remove|Enable base|Download base update|Replace dictation preferences|Disable base'),
-    zh: render(global ? '个人全局词表' : '当前工作区词表', '读取|设置|停用|移除|启用基础词库|下载并更新基础词库|替换口述随附设置|关闭基础词库'),
-    ja: render(global ? '個人用語集' : 'ワークスペース用語集', '読み取り|設定|無効化|削除|基本辞書を有効にする|基本辞書を更新|音声入力設定を置換|基本辞書を無効にする'),
-    de: render(global ? 'Persönliches Glossar' : 'Arbeitsbereichsglossar', 'Lesen|Festlegen|Deaktivieren|Entfernen|Basis aktivieren|Basis aktualisieren|Diktiervorgaben ersetzen|Basis deaktivieren'),
-    es: render(global ? 'Glosario personal' : 'Glosario del espacio de trabajo', 'Leer|Definir|Desactivar|Eliminar|Activar base|Actualizar base|Reemplazar preferencias de dictado|Desactivar base'),
-    fr: render(global ? 'Glossaire personnel' : 'Glossaire de cet espace', 'Lire|Définir|Désactiver|Supprimer|Activer la base|Mettre à jour la base|Remplacer les préférences de dictée|Désactiver la base'),
-    pt: render(global ? 'Glossário pessoal' : 'Glossário do espaço de trabalho', 'Ler|Definir|Desativar|Remover|Ativar base|Atualizar base|Substituir preferências de ditado|Desativar base'),
-    ru: render(global ? 'Личный глоссарий' : 'Глоссарий рабочей области', 'Прочитать|Задать|Отключить|Удалить|Включить базу|Обновить базу|Заменить настройки диктовки|Отключить базу'),
+    en: render(global ? 'Personal glossary' : 'Workspace glossary', 'Read|Set|Disable|Remove|Enable base|Download base update|Replace dictation preferences|Disable base|Read examples|Replace all examples. If enabled, refinement may send these sentences to the model.'),
+    zh: render(global ? '个人全局词表' : '当前工作区词表', '读取|设置|停用|移除|启用基础词库|下载并更新基础词库|替换口述随附设置|关闭基础词库|读取例句|替换全部例句。开启例句参考后，这些句子可能发送给润色模型。'),
+    ja: render(global ? '個人用語集' : 'ワークスペース用語集', '読み取り|設定|無効化|削除|基本辞書を有効にする|基本辞書を更新|音声入力設定を置換|基本辞書を無効にする|例文を読み取る|すべての例文を置き換えます。例文の参照が有効な場合、これらの文が推敲モデルに送信されることがあります。'),
+    de: render(global ? 'Persönliches Glossar' : 'Arbeitsbereichsglossar', 'Lesen|Festlegen|Deaktivieren|Entfernen|Basis aktivieren|Basis aktualisieren|Diktiervorgaben ersetzen|Basis deaktivieren|Beispielsätze lesen|Alle Beispielsätze ersetzen. Bei aktivierter Referenz können diese Sätze an das Überarbeitungsmodell gesendet werden.'),
+    es: render(global ? 'Glosario personal' : 'Glosario del espacio de trabajo', 'Leer|Definir|Desactivar|Eliminar|Activar base|Actualizar base|Reemplazar preferencias de dictado|Desactivar base|Leer ejemplos|Reemplazar todos los ejemplos. Si se usan como referencia, estas frases pueden enviarse al modelo de revisión.'),
+    fr: render(global ? 'Glossaire personnel' : 'Glossaire de cet espace', 'Lire|Définir|Désactiver|Supprimer|Activer la base|Mettre à jour la base|Remplacer les préférences de dictée|Désactiver la base|Lire les exemples|Remplacer tous les exemples. Si leur utilisation est activée, ces phrases peuvent être envoyées au modèle de révision.'),
+    pt: render(global ? 'Glossário pessoal' : 'Glossário do espaço de trabalho', 'Ler|Definir|Desativar|Remover|Ativar base|Atualizar base|Substituir preferências de ditado|Desativar base|Ler exemplos|Substituir todos os exemplos. Se usados como referência, estes exemplos podem ser enviados ao modelo de revisão.'),
+    ru: render(global ? 'Личный глоссарий' : 'Глоссарий рабочей области', 'Прочитать|Задать|Отключить|Удалить|Включить базу|Обновить базу|Заменить настройки диктовки|Отключить базу|Прочитать примеры|Заменить все примеры. Если включено использование примеров, эти фразы могут быть отправлены модели редактирования.'),
   }
 }
 
 export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy' | 'get'>, store: GlossaryStore) {
   return {
     name: 'draft_glossary',
-    description: 'Manage draft terminology. List first and pass its version. Without full access, writes and global reads request one-time approval. Workspace reads omit global names. Put sets a spelling, disable mutes it, remove restores inheritance. Base and update are global only. Change dictation vocabulary only at the user’s request. A refinement model may receive these names even when absent from speech. This tool cannot authorize sending.',
+    description: 'Manage draft terms and examples. Start with list or listExamples and pass its version. Without full access, writes and global reads need one-time approval. Workspace reads omit global names. Put sets a spelling, disable mutes it, remove restores inheritance. Base and update are global only. Suggest dynamic examples for review. Change examples or dictation vocabulary only on explicit request. Refinement may send them to the model even if unspoken. This tool cannot authorize sending.',
     parameters: {
       type: 'object', required: ['action', 'scope'], additionalProperties: false,
       properties: {
-        action: { type: 'string', enum: ['list', 'put', 'disable', 'remove', 'base', 'update', 'vocabulary'] },
+        action: { type: 'string', enum: ['list', 'put', 'disable', 'remove', 'base', 'update', 'vocabulary', 'listExamples', 'saveExamples'] },
         scope: { type: 'string', enum: ['global', 'workspace'] },
         version: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' },
         enabled: { type: 'boolean' }, query: { type: 'string' },
         selected: { type: 'array', items: { type: 'string' }, description: 'Vocabulary only. Replace selected local preferred spellings, up to 2 global or 8 workspace.' },
         excluded: { type: 'array', items: { type: 'string' }, description: 'Workspace vocabulary only. Replace the list of excluded global spellings.' },
+        examples: {
+          type: 'array', maxItems: EXAMPLE_LIMIT,
+          description: `saveExamples replaces this layer. Append to listExamples to keep existing entries and pins. Use natural sentences, never raw code or transcripts. Omit pinned for dynamic entries. Pin up to ${PINNED_LIMIT}.`,
+          items: {
+            type: 'object', required: ['text'], additionalProperties: false,
+            properties: { text: { type: 'string', maxLength: EXAMPLE_LENGTH }, pinned: { type: 'boolean', enum: [true] } },
+          },
+        },
       },
     },
     output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
@@ -355,11 +403,19 @@ export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy' | '
       if (!record(input) || (input.scope !== 'global' && input.scope !== 'workspace')) fail('invalid')
       const { action, version, from, to, query = '' } = input
       if (typeof query !== 'string' || typeof action !== 'string') fail('invalid')
-      const workspaceId = input.scope === 'global' ? null : await workspaceFor(ctx, session.id)
+      const exampleAction = action === 'listExamples' || action === 'saveExamples'
+      const reading = action === 'list' || action === 'listExamples'
+      if ('excludedExamples' in input || (action !== 'saveExamples' && 'examples' in input)) fail('invalid')
+      if (exampleAction && ('from' in input || 'to' in input || 'enabled' in input || 'query' in input)) fail('invalid')
+      const sessionWorkspace = input.scope === 'workspace' || exampleAction ? await workspaceFor(ctx, session.id) : undefined
+      const workspaceId = input.scope === 'global' ? null : sessionWorkspace
       if (input.scope === 'workspace' && !workspaceId) fail('unavailable')
       if (action !== 'vocabulary' && ('selected' in input || 'excluded' in input)) fail('invalid')
+      const checkSession = async () => {
+        if (sessionWorkspace !== undefined && await workspaceFor(ctx, session.id) !== sessionWorkspace) fail('changed')
+      }
       const authorize = async (detail = '', operation = action) => {
-        if (full || (mode === 'workspace-write' && workspaceId && action === 'list')) return
+        if (full || (mode === 'workspace-write' && workspaceId && reading)) return
         const approval = ctx.get('approval')
         if (!approval) fail('denied')
         const outcome = await approval.request({
@@ -369,17 +425,29 @@ export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy' | '
         })
         if (outcome !== 'allowed-once') fail('denied')
         exec.signal.throwIfAborted()
-        if (workspaceId && await workspaceFor(ctx, session.id) !== workspaceId) fail('changed')
       }
-      const run = async (options: { action: 'list' | 'save' | 'base' | 'update', rules?: Rule[], enabled?: unknown,
-        selected?: unknown, excluded?: unknown }) => {
-        const result = await store.run({ ...options, workspaceId, version }, exec.signal)
+      const run = async (options: { action: 'list' | 'save' | 'base' | 'update' | 'saveExamples', rules?: Rule[], enabled?: unknown,
+        selected?: unknown, excluded?: unknown, examples?: Example[], excludedExamples?: string[] }) => {
+        const result = await store.run({ ...options, workspaceId, version }, exec.signal, checkSession)
         if (!('base' in result)) fail('unavailable')
         return result
       }
-      if (action === 'list') await authorize()
+      if (reading) await authorize()
       let view = await run({ action: 'list' })
-      if (action !== 'list' && version !== view.version) fail('changed')
+      // Membership may change during approval or the first, asynchronous storage open.
+      // Reads check before disclosure. Writes check in the queue just before commit.
+      if (reading) {
+        await checkSession()
+        exec.signal.throwIfAborted()
+      } else if (version !== view.version) fail('changed')
+      if (exampleAction) {
+        if (action === 'saveExamples') {
+          const examples = validateExamples(input.examples)
+          await authorize(JSON.stringify(examples))
+          view = await run({ action, examples, excludedExamples: view.excludedExamples })
+        }
+        return JSON.stringify({ version: view.version, examples: view.examples })
+      }
       if (action === 'update' || action === 'base') {
         const enabled = input.enabled
         if (workspaceId || (action === 'base' && typeof enabled !== 'boolean')) fail('invalid')
@@ -443,7 +511,7 @@ export function registerGlossary(ctx: Context) {
       return instance
     }
     open = service
-    const store: GlossaryStore = { async run(input, signal) { return (await service()).run(input, signal) } }
+    const store: GlossaryStore = { async run(input, signal, beforeWrite) { return (await service()).run(input, signal, beforeWrite) } }
     scope.effect(() => async () => {
       open = undefined
       closed = true

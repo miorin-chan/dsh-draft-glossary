@@ -57,4 +57,15 @@ Matching personal rules may reach the model even when you stop including the spe
 **The selected model may receive included spellings with every refinement, even if you never say them.**
 Dictation refinement controls permission and how many references fit.
 
+## Save example sentences
+
+Choose a scope and open **Examples**.
+Paste one sentence per line, review the preview and save the new entries.
+Each scope holds up to 500 sentences of 96 Unicode code points each.
+Pin up to two for priority in every refinement. Workspace pins take precedence.
+Unpin a sentence to use it only when relevant, or exclude an inherited one locally.
+
+Turn on **Use examples** in **Dictation refinement** separately.
+The selected model can then receive complete sentences, including any you add later.
+
 [Integration and limits](docs/INTEGRATION.md) · [Project documentation](docs/README.md)

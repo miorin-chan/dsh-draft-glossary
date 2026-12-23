@@ -67,7 +67,7 @@ Host 提供生效规则、版本与 `baseEnabled`。客户端按版本编译一�
 ## 作用域与只读查询
 
 口述润色在 Host 侧用 Cordis `serial` 按需请求视图。
-每次查询只解析一次会话归属，合并和编译一次生效规则。
+每次查询只解析一次会话归属，按需合并和编译生效规则。
 请求体只含作用域和所需视图。正文留在调用方，取消信号作为第二个参数传递。
 
 ```ts
@@ -80,7 +80,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const views = await ctx.serial('miorin/glossary/resolve', {
-  sessionId, workspaceId, acronyms: mergeEnabled, references: personalTermsEnabled,
+  sessionId, workspaceId, acronyms: mergeEnabled, references: personalTermsEnabled, examples: useExamples,
 }, signal)
 ```
 
@@ -92,6 +92,8 @@ const views = await ctx.serial('miorin/glossary/resolve', {
   `match(text)` 同步检查模型步实际输入，按规则去重后只取需修改的个人命中。
   `vocabulary` 包含用户选定、在当前范围可随附的标准写法，即使正文未提到也可返回。
   两类结果都带来源。调用方负责外发授权、发送范围与容量取舍。
+- `examples` 独立按需请求。`pinned` 最多两句，`search(text)` 返回最多三条动态句，两者仅含文本。
+  工作区固定句优先，未获名额的全局固定句不参与动态检索。
 
 会话所属工作区由 Host 判定，附带的 `workspaceId` 必须与会话一致。
 `workspaceRegistry` 未命中的会话须经 `sessionPersistence.stat` 确认为有效会话才使用个人全局。
@@ -135,6 +137,13 @@ const body = { action: 'save', workspaceId, version, rules: [{ from: 'Atlas', to
 管理响应中的 `globalSelected` 列出工作区可管理的全局选择，`vocabulary` 给出合并后的实际名单。
 版本冲突或校验失败时整次拒绝，不写入部分修改。
 
+`list` 同时返回本层 `examples`、继承来源 `globalExamples` 和工作区排除键 `excludedExamples`。
+`saveExamples` 携带 `workspaceId`、`version` 和完整的 `examples`、`excludedExamples` 数组，全局排除项传空数组。
+例句只接受 `text` 和可选的 `pinned: true`。
+存储时去掉首尾空白，比较时再做 NFC 规范化并合并连续普通空格。
+同层键唯一，工作区同键覆盖全局句。
+例句与词条共用版本，分开保存。
+
 `draft_glossary` 使用相同的存储和版本检查。工作区内修改模式可直接查询当前工作区的规则和本地选词。
 受限模式下，工作区结果省略继承项和全局名单。
 其余操作通过宿主逐次审批，只有 `allowed-once` 放行本次请求。
@@ -142,3 +151,5 @@ const body = { action: 'save', workspaceId, version, rules: [{ from: 'Atlas', to
 先 `list`，再携带返回的 `version` 执行 `put`、`disable`、`remove`、`base`、`update` 或 `vocabulary`。
 `remove` 删除本层定义并恢复继承，`base` 和 `update` 只支持全局。
 仅按用户明确要求以 `vocabulary` 设置 `selected` 或 `excluded`，工具不修改输入框，也不能授权发送。
+用 `listExamples` 读取本层例句，按用户要求合并改动后，以 `saveExamples` 携带版本和本层完整例句数组保存。
+工作区工具不返回继承句与排除键，保存时保留原有排除项。

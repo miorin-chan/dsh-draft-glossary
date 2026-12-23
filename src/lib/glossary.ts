@@ -1,4 +1,6 @@
-import { cycleKeys, termKey, type Rule } from '@miorin/text-morphisms/glossary'
+import {
+  EXAMPLE_LIMIT, PINNED_LIMIT, cycleKeys, exampleKey, termKey, validExampleKey, validExampleText, type Example, type Rule,
+} from '@miorin/text-morphisms/glossary'
 
 // Shared by the Host and draft review. Only personal layers have a row limit.
 export const TERM_LIMIT = 1000
@@ -7,7 +9,7 @@ export const TERM_WORDS = 12
 export const GLOBAL_VOCABULARY_LIMIT = 2
 export const VOCABULARY_LIMIT = 8
 
-function reject(code: 'invalid' | 'limit' | 'duplicate' | 'cycle' | 'vocabularyLimit'): never {
+function reject(code: 'invalid' | 'limit' | 'duplicate' | 'cycle' | 'vocabularyLimit' | 'exampleLimit' | 'pinnedLimit'): never {
   throw Object.assign(new Error(code), { code })
 }
 
@@ -61,4 +63,33 @@ export function validateSpellings(value: unknown, limit: number) {
   const terms = Array.from(value, termText)
   if (new Set(terms.map(termKey)).size !== terms.length) reject('duplicate')
   return terms
+}
+
+function parseExample(item: unknown): Example {
+  if (!item || typeof item !== 'object' || Array.isArray(item) || !('text' in item) || !validExampleText(item.text)
+    || Object.keys(item).some(key => key !== 'text' && key !== 'pinned')) reject('invalid')
+  const text = item.text.trim()
+  if (!('pinned' in item)) return { text }
+  if (item.pinned !== true) reject('invalid')
+  return { text, pinned: true }
+}
+
+export function validateExamples(value: unknown): Example[] {
+  if (!Array.isArray(value)) reject('invalid')
+  if (value.length > EXAMPLE_LIMIT) reject('exampleLimit')
+  const examples = Array.from(value, parseExample)
+  if (new Set(examples.map(item => exampleKey(item.text))).size !== examples.length) reject('duplicate')
+  if (examples.filter(item => item.pinned).length > PINNED_LIMIT) reject('pinnedLimit')
+  return examples
+}
+
+export function validateExcludedExamples(value: unknown): string[] {
+  if (!Array.isArray(value)) reject('invalid')
+  if (value.length > EXAMPLE_LIMIT) reject('exampleLimit')
+  const keys = Array.from(value, (key: unknown) => {
+    if (!validExampleKey(key)) reject('invalid')
+    return key
+  })
+  if (new Set(keys).size !== keys.length) reject('duplicate')
+  return keys
 }

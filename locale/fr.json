@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Glossaire du brouillon",
-    "description": "Vérifie localement les termes saisis, collés ou dictés et propose des corrections. Votre brouillon ne change que si vous en acceptez une."
+    "description": "Vérifiez les termes du brouillon en local et choisissez les corrections à appliquer. Enregistrez des exemples par espace de travail et autorisez leur envoi au modèle choisi dans « Révision de la dictée »."
   }
 }

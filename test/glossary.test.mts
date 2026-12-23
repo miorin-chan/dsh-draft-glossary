@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { validateTerms, TERM_LENGTH, TERM_LIMIT, TERM_WORDS } from '../lib/glossary.js'
+import { exampleKey } from '@miorin/text-morphisms/glossary'
+import { validateExamples, validateExcludedExamples, validateTerms, TERM_LENGTH, TERM_LIMIT, TERM_WORDS } from '../lib/glossary.js'
 
 const standard = (from: string) => ({ from, to: from })
 
@@ -51,4 +52,27 @@ test('duplicates and alias cycles use normalized keys, case changes and chains r
   assert.throws(() => validateTerms([...chain, { from: 'three\u3000words', to: 'one' }]), { code: 'cycle' })
   const rules = [...chain, { from: 'three words', to: 'Three Words' }, standard('绘画')]
   assert.deepEqual(validateTerms(rules), rules)
+})
+
+test('example validation preserves sentence spelling, order and dynamic shape, with separate canonical exclusion keys', () => {
+  const text = 'Cafe\u0301   API。'
+  const items = [{ text: `  ${text}  `, pinned: true }, { text: 'Café api。' }, { text: 'Café API！' }]
+  const before = structuredClone(items)
+  assert.deepEqual(validateExamples(items), [{ text, pinned: true }, ...items.slice(1)])
+  assert.deepEqual(items, before)
+  assert.throws(() => validateExamples([...items, { text: 'Café API。' }]), { code: 'duplicate' })
+  for (const bad of [null, new Array(1), [true], [{ text, pinned: undefined }], [{ text, score: 0 }]]) {
+    assert.throws(() => validateExamples(bad), { code: 'invalid' })
+  }
+  const max = Array.from({ length: 500 }, (_, i) => ({ text: '🙂'.repeat(93) + String(i).padStart(3, '0') }))
+  assert.deepEqual(validateExamples(max), max)
+  const keys = max.map(item => item.text)
+  assert.deepEqual(validateExcludedExamples(keys), keys)
+  assert.throws(() => validateExcludedExamples([...keys, 'one more']), { code: 'exampleLimit' })
+  const expanded = exampleKey('\u0958'.repeat(96))
+  assert.ok(expanded.length > 96)
+  assert.deepEqual(validateExcludedExamples([expanded]), [expanded])
+  for (const bad of [null, new Array(1), [true], [text], [' Café API。'], ['Café  API。']]) {
+    assert.throws(() => validateExcludedExamples(bad), { code: 'invalid' })
+  }
 })

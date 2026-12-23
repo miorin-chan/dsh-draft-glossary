@@ -30,10 +30,11 @@ test('the manager accepts complete catalogs and rejects malformed layers and dis
   const view = {
     ...version, rules: [{ from: 'ai模型', to: null, previous: 'AI 模型' }], inherited,
     vocabulary: [], selected: [], globalSelected: [], excluded: [],
+    examples: [{ text: 'Use Atlas.', pinned: true }], globalExamples: [], excludedExamples: [],
     workspaces: [{ id: 'w1', title: 'Work', path: '/work' }],
     base: { name: 'Base', enabled: true, count: 1, updatedAt: '2026-01-01T00:00:00Z' },
   }
-  for (const action of ['list', 'save', 'base', 'update'] as const) {
+  for (const action of ['list', 'save', 'saveExamples', 'base', 'update'] as const) {
     assert.deepEqual(await readGlossaryResponse(action, Response.json(view)), view)
   }
   for (const invalid of [
@@ -43,11 +44,17 @@ test('the manager accepts complete catalogs and rejects malformed layers and dis
     { selected: ['one', 'two', 'three'] }, { selected: ['ABC', 'abc'] }, { selected: [null] },
     { excluded: ['Atlas'] }, { globalSelected: ['Atlas'] }, { vocabulary: [{ text: 'Atlas', source: 'base' }] },
     { vocabulary: [{ text: 'Atlas', source: 'global' }] }, { vocabulary: undefined },
+    { examples: undefined }, { examples: [{ text: 'Hi', pinned: false }] }, { examples: [{ text: 'Hi', source: 'global' }] },
+    { examples: [{ text: 'a b' }, { text: 'a  b' }] }, { excludedExamples: ['Text'] }, { globalExamples: view.examples },
   ]) {
     await assert.rejects(readGlossaryResponse('list', Response.json({ ...view, ...invalid })), /unavailable/)
   }
-  const local = { ...view, workspaceId: 'w1', globalSelected: ['Atlas'], vocabulary: [{ text: 'Atlas', source: 'global' }] }
+  const local = { ...view, workspaceId: 'w1', globalSelected: ['Atlas'], vocabulary: [{ text: 'Atlas', source: 'global' }],
+    globalExamples: view.examples, excludedExamples: ['Use Atlas.'] }
   assert.deepEqual(await readGlossaryResponse('list', Response.json(local)), local)
+  for (const invalid of [{ globalExamples: [{ text: 'two\nlines' }] }, { excludedExamples: ['a  b'] }, { excludedExamples: null }]) {
+    await assert.rejects(readGlossaryResponse('saveExamples', Response.json({ ...local, ...invalid })), /unavailable/)
+  }
   const resolved = { ...version, rules: inherited, baseEnabled: false }
   assert.deepEqual(await readGlossaryResponse('check', Response.json(version)), version)
   assert.deepEqual(await readGlossaryResponse('resolve', Response.json(resolved)), resolved)

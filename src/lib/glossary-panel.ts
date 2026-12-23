@@ -1,12 +1,14 @@
 import * as React from 'react'
 import type * as Primitives from '@deepseek-ai/dsh-client-ui-primitives'
 import { KnobRow, KnobsPanel, KNOBS_DANGER_CLASS, KNOBS_PREVIEW_CLASS } from '@miorin/dsh-plugin-knobs-ui'
-import { cycleKeys, mutedRule, termKey, termMatches, type EffectiveRule, type Rule } from '@miorin/text-morphisms/glossary'
+import { cycleKeys, EXAMPLE_LENGTH, EXAMPLE_LIMIT, mutedRule, PINNED_LIMIT, termKey, termMatches, type EffectiveRule, type Rule } from '@miorin/text-morphisms/glossary'
+import { exampleRequest, type ExampleChange, type ExampleEdit } from './example-manager.js'
+import { createExamplePanel, exampleStyles } from './example-panel.js'
 import { GLOBAL_VOCABULARY_LIMIT, VOCABULARY_LIMIT, TERM_LENGTH, TERM_LIMIT, TERM_WORDS, validateTerms } from './glossary.js'
 import { glossaryRequest, type GlossaryCatalog, type ManagerRequest } from './glossary-client.js'
 import type { GlossaryLabel, glossaryText } from './glossary-labels.js'
 
-type GlossaryUi = Pick<typeof Primitives, 'Button' | 'Modal' | 'Menu' | 'IconChevronDownOutlineRegular' | 'Input' | 'Switch' | 'Tag'>
+export type GlossaryUi = Pick<typeof Primitives, 'Button' | 'Modal' | 'Menu' | 'IconChevronDownOutlineRegular' | 'Input' | 'Switch' | 'Tag' | 'SegmentedControl' | 'Checkbox'>
   & Partial<Pick<typeof Primitives, 'isMobileDevice'>>
 type PanelProps = { t: ReturnType<typeof glossaryText> }
 type Row = ({ own: Rule, parent?: EffectiveRule } | { own?: never, parent: EffectiveRule }) & { inactive?: boolean }
@@ -14,6 +16,8 @@ type Edit = { key?: string, from: string, to: string, select?: boolean, remove?:
 type RequestState = { controller: AbortController, writing: boolean }
 
 const styles = `
+${exampleStyles}
+.draft-glossary-tabs{align-self:flex-start;max-width:100%;margin:4px 0 10px}
 .draft-glossary-edit[role=dialog]{width:min(440px,100%);max-height:100%}
 .draft-glossary-body{min-height:0;overflow:auto;overflow-wrap:anywhere}
 .draft-glossary .knobs-control,.draft-glossary-bar,.draft-glossary-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -30,7 +34,7 @@ const styles = `
 .draft-glossary-rows:focus-visible,.draft-glossary-vocabulary:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
 .draft-glossary-rows .knobs-title,.draft-glossary-rows .knobs-desc{white-space:pre-wrap}
 .draft-glossary-vocabulary .knobs-title,.draft-glossary .knobs-preview{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
-.draft-glossary-edit form,.draft-glossary-edit label{display:grid;min-width:0;gap:6px;font-size:13.5px;line-height:20px}
+.draft-glossary-edit form,.draft-glossary-edit form>label{display:grid;min-width:0;gap:6px;font-size:13.5px;line-height:20px}
 .draft-glossary-edit form{gap:14px}
 .draft-glossary-choice{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .draft-glossary-choice span{cursor:pointer}
@@ -94,6 +98,7 @@ export function toggleExclusion(excluded: readonly string[], text: string) {
 
 const errors = {
   vocabularyLimit: 'glossVocabularyLimit',
+  exampleLimit: 'exampleLimit', pinnedLimit: 'examplePinnedLimit',
   invalid: 'glossInvalid', duplicate: 'glossDuplicate', limit: 'glossLimit', cycle: 'glossCycle',
   changed: 'glossChanged', denied: 'glossDenied', update: 'glossUpdateFailed', unavailable: 'glossUnavailable',
 } as const satisfies Record<string, GlossaryLabel>
@@ -105,12 +110,16 @@ function hasErrorCode(error: unknown): error is { code: keyof typeof errors } {
 
 export function createGlossaryPanel(ui: GlossaryUi) {
   const { createElement: h, Fragment, useState, useEffect, useMemo, useRef, useId } = React
-  const { Button, Modal, Menu, IconChevronDownOutlineRegular, Input, Switch, Tag } = ui
+  const { Button, Modal, Menu, IconChevronDownOutlineRegular, Input, Switch, Tag, SegmentedControl } = ui
+  const ExamplePanel = createExamplePanel(ui)
 
   return function GlossaryPanel({ t }: PanelProps) {
     const [catalog, setCatalog] = useState<GlossaryCatalog>()
     const [scope, setScope] = useState<string | null>(null)
     const [menu, setMenu] = useState(false)
+    const [tab, setTab] = useState<'terms' | 'examples'>('terms')
+    const [exampleEdit, setExampleEdit] = useState<ExampleEdit>()
+    const [exampleQuery, setExampleQuery] = useState('')
     const [showVocabulary, setShowVocabulary] = useState(false)
     const [query, setQuery] = useState('')
     const [page, setPage] = useState(0)
@@ -120,8 +129,9 @@ export function createGlossaryPanel(ui: GlossaryUi) {
     const [notice, setNotice] = useState<'glossCurrent' | 'glossUpdated' | 'glossSaved'>()
     const current = useRef<RequestState | undefined>(undefined)
     const formId = useId()
+    const tabId = useId()
     const data = catalog?.workspaceId === scope ? catalog : undefined
-    const rows = useMemo(() => data && glossaryRows(data), [data])
+    const rows = useMemo(() => tab === 'terms' && data ? glossaryRows(data) : undefined, [tab, data])
     const result = useMemo(() => rows && glossaryPage(rows, query, page), [rows, query, page])
     const writing = !!pending && pending !== 'list'
     const reload = error && (!data || ['changed', 'denied', 'unavailable'].includes(error))
@@ -133,6 +143,12 @@ export function createGlossaryPanel(ui: GlossaryUi) {
       current.current?.controller.abort()
       const controller = new AbortController()
       current.current = { controller, writing: body.action !== 'list' }
+      if (body.workspaceId !== scope) {
+        setExampleEdit(undefined)
+        setExampleQuery('')
+        setEdit(undefined)
+        setQuery('')
+      }
       setPending(body.action)
       setScope(body.workspaceId)
       setError(undefined)
@@ -149,6 +165,9 @@ export function createGlossaryPanel(ui: GlossaryUi) {
         } else if (body.action !== 'list') setNotice('glossSaved')
         // A conflict reload keeps typed text, but requires a fresh confirmation against the new row.
         if (body.action !== 'list' || edit?.remove) setEdit(undefined)
+        if (body.action === 'saveExamples' || exampleEdit?.kind === 'remove'
+          || exampleEdit?.kind === 'edit' && exampleEdit.key !== undefined) setExampleEdit(undefined)
+        if (body.action === 'saveExamples' && exampleEdit && exampleEdit.kind !== 'remove') setExampleQuery('')
         if (body.action === 'save' && edit && !edit.remove) setQuery('')
       } catch (failure) {
         if (!controller.signal.aborted) setError(hasErrorCode(failure) ? failure.code : 'unavailable')
@@ -175,14 +194,22 @@ export function createGlossaryPanel(ui: GlossaryUi) {
         setError(hasErrorCode(failure) ? failure.code : 'invalid')
       }
     }
+    function saveExamples(change: ExampleChange) {
+      if (locked || !data) return
+      try {
+        void request(exampleRequest(data, change))
+      } catch (failure) {
+        setError(hasErrorCode(failure) ? failure.code : 'invalid')
+      }
+    }
     const button = (key: GlossaryLabel, onClick: () => void, options?: React.ComponentProps<typeof Button>) => h(Button, {
       variant: 'outline', size: 'sm', disabled: locked, onClick, ...options,
     }, t(key))
-    const begin = (value: Edit | undefined) => {
-      setEdit(value)
+    const clearFeedback = () => {
       setNotice(undefined)
       if (!reload) setError(undefined)
     }
+    const begin = (value: Edit | undefined) => { setEdit(value); clearFeedback() }
     const source = (rule: EffectiveRule) => t(rule.source === 'base' ? 'glossBase' : 'glossGlobal')
     function display({ from, to, previous }: Rule) {
       const spelling = to ?? previous
@@ -194,8 +221,10 @@ export function createGlossaryPanel(ui: GlossaryUi) {
     const scopeLabel = workspace?.path && workspace.path !== scopeName ? `${scopeName} · ${workspace.path}` : scopeName
     const maximum = scope === null ? GLOBAL_VOCABULARY_LIMIT : VOCABULARY_LIMIT
     const status = pending === 'update' ? 'glossUpdating' : writing ? 'glossSaving' : pending ? 'loading' : notice
+    const exampleError = tab === 'examples' && (error === 'invalid' ? 'exampleInvalidHint' : error === 'duplicate' ? 'exampleDuplicate' : undefined)
     const feedback = error ? h('div', { id: `${formId}-error`, role: 'alert', className: 'draft-glossary-feedback' },
-      t(errors[error], { length: TERM_LENGTH, words: TERM_WORDS, limit: TERM_LIMIT, maximum }),
+      t(exampleError || errors[error], { length: TERM_LENGTH, words: TERM_WORDS, limit: TERM_LIMIT, maximum,
+        exampleLength: EXAMPLE_LENGTH, exampleLimit: EXAMPLE_LIMIT, pinnedLimit: PINNED_LIMIT }),
       reload && button('glossReload', () => load(scope), { disabled: false }))
       : status ? h('div', { role: 'status', className: 'draft-glossary-feedback' },
           pending && h('progress', { 'aria-hidden': true }), t(status)) : null
@@ -205,7 +234,7 @@ export function createGlossaryPanel(ui: GlossaryUi) {
         id, label: h('span', { className: 'draft-glossary-option' }, title, h('small', null, path)),
       }))]
       return h(KnobRow, {
-        title: t('glossScope'), description: workspace?.path ?? t('glossPriority'),
+        title: t('glossScope'), description: workspace?.path ?? t(tab === 'examples' ? 'examplePriority' : 'glossPriority'),
         control: h(Menu, {
           items, open: menu, portal: true, autoFocus: true, align: 'end', selectedId: scope ?? '',
           onClose: () => setMenu(false), onSelect: id => {
@@ -370,7 +399,16 @@ export function createGlossaryPanel(ui: GlossaryUi) {
 
     return h(KnobsPanel, {
       scope: 'draft-glossary', className: 'draft-glossary', heading: t('glossTitle'), styles, after: edit && editor(edit),
-    }, catalog && scopeRow(catalog), data && scope === null && baseRow(data), data && vocabularyRows(data),
-    !edit && feedback, result && entries(result))
+    }, catalog && scopeRow(catalog), catalog && h(SegmentedControl<typeof tab>, {
+      id: tabId, label: t('glossTitle'), value: tab, className: 'draft-glossary-tabs', disabled: writing,
+      options: [{ value: 'terms', label: t('termTab') }, { value: 'examples', label: t('exampleTab') }],
+      onChange: next => { setTab(next); setExampleEdit(undefined); setEdit(undefined); clearFeedback() },
+    }), h('div', { role: 'tabpanel', id: `${tabId}-${tab}-panel`, 'aria-labelledby': `${tabId}-${tab}` },
+      tab === 'examples' && data ? h(ExamplePanel, {
+        key: scope, t, data, scopeLabel, locked, writing, feedback, edit: exampleEdit, save: saveExamples,
+        query: exampleQuery, setQuery: setExampleQuery,
+        begin: value => { setExampleEdit(value); clearFeedback() },
+      }) : h(Fragment, null, data && scope === null && baseRow(data), data && vocabularyRows(data),
+        !edit && feedback, result && entries(result))))
   }
 }

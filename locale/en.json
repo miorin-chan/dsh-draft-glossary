@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Draft glossary",
-    "description": "Checks terms you type, paste or dictate on your device and suggests corrections. Your draft changes only when you accept one.",
+    "description": "Check draft terminology locally and choose which corrections to apply. Save examples per workspace for your chosen model to use when you enable examples in Dictation refinement.",
     "detail": "docs/DETAIL.md"
   }
 }
