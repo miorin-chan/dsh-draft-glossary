@@ -253,14 +253,17 @@ test('installing a release keeps personal spellings, masks and the disabled sett
   await reopened.close()
 })
 
-test('tool requires full access and uses the same current-workspace store and version checks', async t => {
+test('workspace queries stay local and no approval service means no writes or global reads', async t => {
   const { ctx } = fixture(t)
   const store = await openGlossary(ctx)
   const tool = glossaryTool(ctx, store)
   assert.equal(tool.name, 'draft_glossary')
   const call = async (args: object, mode?: string, id?: string) =>
     JSON.parse(await tool.execute({ scope: 'workspace', ...args }, execution(mode, id)))
-  await assert.rejects(call({ action: 'list' }, 'workspace-write'), { code: 'denied' })
+  await save(store, null, [term('Personal', 'Private')])
+  const scoped = await call({ action: 'list', query: 'Personal' }, 'workspace-write')
+  assert.deepEqual(Object.keys(scoped).sort(), ['rules', 'selected', 'version'])
+  assert.deepEqual(scoped.rules, [])
   await assert.rejects(call({ action: 'list', scope: 'global' }, 'read-only'), { code: 'denied' })
   await assert.rejects(call({ action: 'list' }, undefined, 'single'), { code: 'unavailable' })
   const mixed = await call({ action: 'list', query: 'IP 地址' })
@@ -278,6 +281,54 @@ test('tool requires full access and uses the same current-workspace store and ve
   assert.equal(muted.rules[1].to, null)
   assert.deepEqual((await call({ action: 'remove', version: muted.version, from: 'GitHub' })).rules, added.rules)
   await store.close()
+})
+
+test('only one approval grants the exact edit, with a fresh decision for each write and global read', async t => {
+  const { ctx, state } = fixture(t)
+  const requests: Array<{ toolName: string, signal: AbortSignal, displayReason: Record<string, string> }> = []
+  let decision = 'allowed-once'
+  ctx.provide('approval', { async request(req: typeof requests[number]) { requests.push(req); return decision } })
+  const store = await openGlossary(ctx)
+  t.after(() => store.close())
+  const tool = glossaryTool(ctx, store)
+  const call = async (args: object) => JSON.parse(await tool.execute({ scope: 'workspace', ...args }, execution('workspace-write', 'sa', t.signal)))
+  const { version } = await call({ action: 'list' })
+  assert.equal(requests.length, 0)
+  const added = await call({ action: 'put', version, from: '绘画', to: '会话' })
+  assert.deepEqual(added.rules, [term('绘画', '会话')])
+  assert.equal(requests[0].toolName, 'draft_glossary')
+  assert.equal(requests[0].signal, t.signal)
+  assert.match(requests[0].displayReason.zh, /当前工作区.*绘画 → 会话/)
+  for (decision of ['rejected', 'cancelled', 'unavailable']) {
+    await assert.rejects(call({ action: 'remove', from: '绘画', version: added.version }), { code: 'denied' })
+  }
+  decision = 'allowed-once'
+  const global = await call({ action: 'list', scope: 'global' })
+  await call({ action: 'put', scope: 'global', version: global.version, from: 'Atlas' })
+  assert.equal(requests.length, 6)
+  assert.match(requests[5].displayReason.zh, /个人全局.*Atlas/)
+  assert.equal(state.writes, 2)
+  assert.deepEqual((await list(store, 'a')).rules, added.rules)
+})
+
+test('a moved session, stale version or cancellation invalidates an outstanding approval', async t => {
+  const { ctx, spaces, state } = fixture(t)
+  const store = await openGlossary(ctx)
+  t.after(() => store.close())
+  const tool = glossaryTool(ctx, store)
+  const controller = new AbortController()
+  let during = async () => { controller.abort() }
+  ctx.provide('approval', { async request() { await during(); return 'allowed-once' } })
+  const call = async (signal = t.signal) => tool.execute({ action: 'put', scope: 'workspace',
+    version: (await list(store, 'a')).version, from: 'Atlas' }, execution('workspace-write', 'sa', signal))
+  await assert.rejects(call(controller.signal), { name: 'AbortError' })
+  during = async () => { await save(store, 'a', [standard('Other')]) }
+  await assert.rejects(call(), { code: 'changed' })
+  during = async () => { spaces[0].sessionIds = []; spaces[1].sessionIds.push('sa') }
+  await assert.rejects(call(), { code: 'changed' })
+  assert.equal(state.writes, 1)
+  assert.deepEqual((await list(store, 'a')).rules, [standard('Other')])
+  assert.deepEqual((await list(store, 'b')).rules, [])
 })
 
 test('only an absent provider yields undefined, including while services or storage are unavailable', async t => {

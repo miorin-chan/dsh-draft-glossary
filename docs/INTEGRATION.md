@@ -135,7 +135,10 @@ const body = { action: 'save', workspaceId, version, rules: [{ from: 'Atlas', to
 管理响应中的 `globalSelected` 列出工作区可管理的全局选择，`vocabulary` 给出合并后的实际名单。
 版本冲突或校验失败时整次拒绝，不写入部分修改。
 
-完全访问权限下的 `draft_glossary` 工具使用相同的存储和版本检查。
+`draft_glossary` 使用相同的存储和版本检查。工作区内修改模式可直接查询当前工作区的规则和本地选词。
+受限模式下，工作区结果省略继承项和全局名单。
+其余操作通过宿主逐次审批，只有 `allowed-once` 放行本次请求。
+完全访问模式直接执行。授权等待期间切换工作区或词表版本变化会令本次写入失效。
 先 `list`，再携带返回的 `version` 执行 `put`、`disable`、`remove`、`base`、`update` 或 `vocabulary`。
 `remove` 删除本层定义并恢复继承，`base` 和 `update` 只支持全局。
 仅按用户明确要求以 `vocabulary` 设置 `selected` 或 `excluded`，工具不修改输入框，也不能授权发送。

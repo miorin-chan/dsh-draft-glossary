@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type { SessionHeader } from '@deepseek-ai/dsh-session-persistence'
 import type { Domain, DomainGlobalSpec, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-user-approval'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import {
   compileTerms, mergeTerms, mutedRule, personalReferences, termKey, termMatches, vocabularyFor,
@@ -311,10 +312,28 @@ export function glossaryRoute(store: GlossaryStore): ConnectionFetchRoute {
   }
 }
 
-export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy'>, store: GlossaryStore) {
+// Only the localized prompt contains the spellings. Keep them out of the audit reason.
+function approvalText(global: boolean, action: string, detail: string) {
+  const actions = ['list', 'put', 'disable', 'remove', 'base', 'update', 'vocabulary', 'disableBase']
+  const index = actions.indexOf(action)
+  if (index < 0) fail('invalid')
+  const render = (scope: string, labels: string) => `${scope} · ${labels.split('|')[index]}${detail ? ` ${detail}` : ''}`
+  return {
+    en: render(global ? 'Personal glossary' : 'Workspace glossary', 'Read|Set|Disable|Remove|Enable base|Download base update|Replace dictation preferences|Disable base'),
+    zh: render(global ? '个人全局词表' : '当前工作区词表', '读取|设置|停用|移除|启用基础词库|下载并更新基础词库|替换口述随附设置|关闭基础词库'),
+    ja: render(global ? '個人用語集' : 'ワークスペース用語集', '読み取り|設定|無効化|削除|基本辞書を有効にする|基本辞書を更新|音声入力設定を置換|基本辞書を無効にする'),
+    de: render(global ? 'Persönliches Glossar' : 'Arbeitsbereichsglossar', 'Lesen|Festlegen|Deaktivieren|Entfernen|Basis aktivieren|Basis aktualisieren|Diktiervorgaben ersetzen|Basis deaktivieren'),
+    es: render(global ? 'Glosario personal' : 'Glosario del espacio de trabajo', 'Leer|Definir|Desactivar|Eliminar|Activar base|Actualizar base|Reemplazar preferencias de dictado|Desactivar base'),
+    fr: render(global ? 'Glossaire personnel' : 'Glossaire de cet espace', 'Lire|Définir|Désactiver|Supprimer|Activer la base|Mettre à jour la base|Remplacer les préférences de dictée|Désactiver la base'),
+    pt: render(global ? 'Glossário pessoal' : 'Glossário do espaço de trabalho', 'Ler|Definir|Desativar|Remover|Ativar base|Atualizar base|Substituir preferências de ditado|Desativar base'),
+    ru: render(global ? 'Личный глоссарий' : 'Глоссарий рабочей области', 'Прочитать|Задать|Отключить|Удалить|Включить базу|Обновить базу|Заменить настройки диктовки|Отключить базу'),
+  }
+}
+
+export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy' | 'get'>, store: GlossaryStore) {
   return {
     name: 'draft_glossary',
-    description: 'Manage draft terminology with full access. List first and pass its version. Put sets a spelling, disable mutes it, remove restores inheritance. Base and update are global only. Change dictation vocabulary only at the user’s request. A refinement model may receive these names even when absent from speech. This tool cannot authorize sending.',
+    description: 'Manage draft terminology. List first and pass its version. Without full access, writes and global reads request one-time approval. Workspace reads omit global names. Put sets a spelling, disable mutes it, remove restores inheritance. Base and update are global only. Change dictation vocabulary only at the user’s request. A refinement model may receive these names even when absent from speech. This tool cannot authorize sending.',
     parameters: {
       type: 'object', required: ['action', 'scope'], additionalProperties: false,
       properties: {
@@ -328,40 +347,70 @@ export function glossaryTool(ctx: Membership & Pick<Context, 'sandboxPolicy'>, s
     },
     output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
     async execute(input, exec) {
-      const session = exec.agent?.session
-      if (!session || ctx.sandboxPolicy.resolve({ session }).mode !== 'danger-full-access') fail('denied')
+      const agent = exec.agent
+      if (!agent?.session) fail('denied')
+      const { session } = agent
+      const mode = ctx.sandboxPolicy.resolve({ session }).mode
+      const full = mode === 'danger-full-access'
       if (!record(input) || (input.scope !== 'global' && input.scope !== 'workspace')) fail('invalid')
       const { action, version, from, to, query = '' } = input
-      if (typeof query !== 'string') fail('invalid')
+      if (typeof query !== 'string' || typeof action !== 'string') fail('invalid')
       const workspaceId = input.scope === 'global' ? null : await workspaceFor(ctx, session.id)
       if (input.scope === 'workspace' && !workspaceId) fail('unavailable')
       if (action !== 'vocabulary' && ('selected' in input || 'excluded' in input)) fail('invalid')
+      const authorize = async (detail = '', operation = action) => {
+        if (full || (mode === 'workspace-write' && workspaceId && action === 'list')) return
+        const approval = ctx.get('approval')
+        if (!approval) fail('denied')
+        const outcome = await approval.request({
+          agent, toolName: 'draft_glossary', callId: exec.callId, signal: exec.signal,
+          reason: `Glossary ${workspaceId ? 'workspace' : 'global'} ${operation}`,
+          displayReason: approvalText(!workspaceId, operation, detail),
+        })
+        if (outcome !== 'allowed-once') fail('denied')
+        exec.signal.throwIfAborted()
+        if (workspaceId && await workspaceFor(ctx, session.id) !== workspaceId) fail('changed')
+      }
       const run = async (options: { action: 'list' | 'save' | 'base' | 'update', rules?: Rule[], enabled?: unknown,
         selected?: unknown, excluded?: unknown }) => {
         const result = await store.run({ ...options, workspaceId, version }, exec.signal)
         if (!('base' in result)) fail('unavailable')
         return result
       }
+      if (action === 'list') await authorize()
       let view = await run({ action: 'list' })
-      if (action === 'update' || action === 'base') view = await run({ action, enabled: input.enabled })
-      else if (action === 'vocabulary') {
+      if (action !== 'list' && version !== view.version) fail('changed')
+      if (action === 'update' || action === 'base') {
+        const enabled = input.enabled
+        if (workspaceId || (action === 'base' && typeof enabled !== 'boolean')) fail('invalid')
+        await authorize('', action === 'base' && !enabled ? 'disableBase' : action)
+        view = await run({ action, enabled })
+      } else if (action === 'vocabulary') {
         if (input.selected === undefined && input.excluded === undefined) fail('invalid')
-        view = await run({ action: 'save', rules: view.rules, selected: input.selected, excluded: input.excluded })
+        const selected = input.selected === undefined ? undefined : validateSpellings(input.selected, workspaceId ? VOCABULARY_LIMIT : GLOBAL_VOCABULARY_LIMIT)
+        const excluded = input.excluded === undefined ? undefined : validateSpellings(input.excluded, TERM_LIMIT)
+        await authorize(JSON.stringify({ selected, excluded }))
+        view = await run({ action: 'save', rules: view.rules, selected, excluded })
       } else if (action !== 'list') {
         if (action !== 'put' && action !== 'remove' && action !== 'disable') fail('invalid')
         if (typeof from !== 'string' || !from.trim()) fail('invalid')
         const key = termKey(from)
+        const [entry] = validateTerms([{ from, to: action === 'put' ? to ?? from : null }])
         const rules = view.rules.filter(item => termKey(item.from) !== key)
         if (action === 'remove' && rules.length === view.rules.length) fail('invalid')
         if (action === 'put') {
           if (to !== undefined && typeof to !== 'string') fail('invalid')
-          rules.push({ from, to: to ?? from })
+          rules.push(entry)
         }
         if (action === 'disable') rules.push(mutedRule(view.rules, from))
+        await authorize(entry.to ? `${entry.from} → ${entry.to}` : entry.from)
         view = await run({ action: 'save', rules })
       }
       const needle = termKey(query)
       const match = (rule: Rule) => termMatches(rule, needle)
+      if (!full && workspaceId) {
+        return JSON.stringify({ version: view.version, rules: view.rules.filter(match), selected: view.selected })
+      }
       return JSON.stringify({ version: view.version, base: view.base, rules: view.rules.filter(match),
         selected: view.selected, excluded: view.excluded, globalSelected: view.globalSelected, vocabulary: view.vocabulary,
         ...(needle && { inherited: view.inherited.filter(match).slice(0, 50) }) })
