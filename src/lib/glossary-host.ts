@@ -235,7 +235,9 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     const effective = mergeTerms(defaults, global.rules, workspace.rules)
     return {
       workspaceId, version,
-      workspaces: ctx.workspaceRegistry.list().map(({ id, title, path }) => ({ id, title, path })),
+      workspaces: ctx.workspaceRegistry.list().map(({ id, title, defaultEnvironmentId }) => ({
+        id, title, path: ctx.workspaceRegistry.environments.mainDirectory(defaultEnvironmentId),
+      })),
       rules, selected, excluded, globalSelected: workspaceId === null ? [] : global.selected,
       examples, excludedExamples: workspace.excludedExamples, globalExamples: workspaceId === null ? [] : global.examples,
       vocabulary: vocabularyFor(effective, global.selected, workspace.selected, workspace.excluded, VOCABULARY_LIMIT),

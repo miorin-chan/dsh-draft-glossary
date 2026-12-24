@@ -31,13 +31,23 @@ function fixture(t: TestContext, seed?: { global: unknown, workspaces: Record<st
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const spaces = [
-    { id: 'a', title: 'Same', path: '/a', sessionIds: ['sa'] },
-    { id: 'b', title: 'Same', path: '/b', sessionIds: ['sb'] },
+    { id: 'a', defaultEnvironmentId: 'env-a', title: 'Same', path: '/a', sessionIds: ['sa'] },
+    { id: 'b', defaultEnvironmentId: 'env-b', title: 'Same', path: '/b', sessionIds: ['sb'] },
   ]
   const records = new Map(Object.entries(seed?.workspaces ?? {}))
   let global = seed?.global
   const state = { rejectWrite: false, rejectRead: false, locked: false, opens: 0, closes: 0, writes: 0 }
-  ctx.provide('workspaceRegistry', { list: () => spaces, get: (id: string) => spaces.find(s => s.id === id) })
+  ctx.provide('workspaceRegistry', {
+    list: () => spaces,
+    get: (id: string) => spaces.find(s => s.id === id),
+    environments: {
+      mainDirectory(envId: string) {
+        const found = spaces.find(s => s.defaultEnvironmentId === envId)
+        if (!found) throw new Error(`unknown environment: ${envId}`)
+        return found.path
+      },
+    },
+  })
   ctx.provide('sessionPersistence', { stat: async (id: string) => id === 'single' ? { header: { id } } : undefined })
   ctx.provide('sandboxPolicy', { resolve: ({ session }: { session: { mode: string } }) => ({ mode: session.mode }) })
   ctx.provide('storageDomain', { async open(spec: FixtureSpec) {
