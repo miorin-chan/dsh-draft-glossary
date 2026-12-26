@@ -63,14 +63,14 @@ importers:
         specifier: 0.4.0-alpha.1
         version: 0.4.0-alpha.1(3436c654aa29ebfaccd2e89f934a315b)
       '@miorin/cs-ai-acronyms':
-        specifier: link:../../packages/cs-ai-acronyms
-        version: link:../../packages/cs-ai-acronyms
+        specifier: 0.1.0
+        version: 0.1.0
       '@miorin/dsh-plugin-knobs-ui':
         specifier: 0.1.2
         version: 0.1.2(react@19.3.1)
       '@miorin/text-morphisms':
-        specifier: link:../../packages/text-morphisms
-        version: link:../../packages/text-morphisms
+        specifier: 0.1.0
+        version: 0.1.0(react@19.3.1)
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
@@ -504,11 +504,24 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@miorin/cs-ai-acronyms@0.1.0':
+    resolution: {integrity: sha512-WPTZG+nnhk+InaLS2TPNr/8joKZikDo5znG4UWN8FtfnA6MMCxombdqOpuVgNQ5ZAxopG0uFs4sCoZzqu7rKQQ==}
+    engines: {node: '>=22.18.0'}
+
   '@miorin/dsh-plugin-knobs-ui@0.1.2':
     resolution: {integrity: sha512-ghisGa5cmpLpTg5So1NgY+fFbb7KWAvzHmlJPlmK3Wv9RoYcUZ3XgemhhcZui115Cn7CD1nzIFkG21TtLN46Bw==}
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
       react: ^18.3.0 || ^19.0.0
+
+  '@miorin/text-morphisms@0.1.0':
+    resolution: {integrity: sha512-j1XLO/jzn08A2Duxqc5npLBWylhanma/fa4+gZwd37xWo9jjQUgIzTNdSYuevJyeDk+K0UrDXzSWg7vzGUEKzw==}
+    engines: {node: '>=22.18.0'}
+    peerDependencies:
+      react: ^18.3.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -919,8 +932,14 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
+  '@miorin/cs-ai-acronyms@0.1.0': {}
+
   '@miorin/dsh-plugin-knobs-ui@0.1.2(react@19.3.1)':
     dependencies:
+      react: 19.3.1
+
+  '@miorin/text-morphisms@0.1.0(react@19.3.1)':
+    optionalDependencies:
       react: 19.3.1
 
   '@standard-schema/spec@1.1.0': {}
