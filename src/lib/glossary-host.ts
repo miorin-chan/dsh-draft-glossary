@@ -7,6 +7,7 @@ import type { Domain, DomainGlobalSpec, DomainSpec } from '@deepseek-ai/dsh-stor
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { jsonResponse, registerFetchRoute } from '@miorin/dsh-http-bridge/host'
 import {
   EXAMPLE_LENGTH, EXAMPLE_LIMIT, PINNED_LIMIT, compileTerms, exampleKey, exampleReferences, mergeTerms, mutedRule,
   personalReferences, termKey, termMatches, vocabularyFor,
@@ -421,20 +422,19 @@ function errorCode(error: unknown): keyof typeof statuses {
 
 // DSH admits only authenticated owners to exact Fetch routes.
 export function glossaryRoute(store: GlossaryStore): ConnectionFetchRoute {
-  const headers = { 'Cache-Control': 'no-store' }
   return {
     path: '/api/draft-glossary', methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
       if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-        return Response.json({ error: 'invalid' }, { status: 415, headers })
+        return jsonResponse({ error: 'invalid' }, 415)
       }
       try {
         const body = await request.text()
         if (body.length > 512 * 1024) fail('limit')
-        return Response.json(await store.run(JSON.parse(body), request.signal), { headers })
+        return jsonResponse(await store.run(JSON.parse(body), request.signal))
       } catch (error) {
         const code = errorCode(error)
-        return Response.json({ error: code }, { status: statuses[code], headers })
+        return jsonResponse({ error: code }, statuses[code])
       }
     },
   }
@@ -638,7 +638,13 @@ export function registerGlossary(ctx: Context) {
       await (await ready)?.close()
     })
     scope.inject(['connection'], child => {
-      child.effect(() => child.connection.fetch.register(glossaryRoute(store)))
+      const route = glossaryRoute(store)
+      registerFetchRoute(child, {
+        path: route.path,
+        methods: route.methods,
+        requestBody: route.requestBody,
+        handle: request => route.fetch(request),
+      })
     })
     scope.inject(['tools', 'sandboxPolicy', 'workspaceRegistry', 'sessionPersistence'], child => {
       child.effect(() => child.tools.register(glossaryTool(child, store)))

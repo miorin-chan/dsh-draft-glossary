@@ -33,8 +33,8 @@ test('candidate calls use the current workspace and send only the requested deci
   t.after(() => Reflect.deleteProperty(globalThis, 'document'))
   const requests: unknown[] = []
   let response = Response.json(list)
-  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
-    assert.equal(url.href, `${baseURI}api/draft-glossary`)
+  t.mock.method(globalThis, 'fetch', async (url: string | URL, init: RequestInit) => {
+    assert.equal(typeof url === 'string' ? url : url.href, `${baseURI}api/draft-glossary`)
     assert.equal(init.method, 'POST')
     assert.equal(init.mode, 'same-origin')
     assert.equal(init.cache, 'no-store')

@@ -1,5 +1,6 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type * as ReactModule from 'react'
+import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import { termKey, type EffectiveRule, type Example, type Rule, type VocabularyItem } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
 import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateCandidateList, validateExamples, validateExcludedExamples } from './glossary.js'
@@ -126,9 +127,9 @@ export async function readGlossaryResponse(action: GlossaryRequest['action'], re
 
 function post(body: GlossaryRequest | CandidateRequest, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(body.action === 'update' ? 25000 : 8000)
-  return fetch(new URL('api/draft-glossary', document.baseURI), {
-    method: 'POST', mode: 'same-origin', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-    body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  return fetchBridge(new URL('api/draft-glossary', document.baseURI), {
+    method: 'POST', mode: 'same-origin', json: body,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
 }
 
