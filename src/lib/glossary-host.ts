@@ -11,53 +11,26 @@ import { jsonResponse, registerFetchRoute } from '@miorin/dsh-http-bridge/host'
 import {
   EXAMPLE_LENGTH, EXAMPLE_LIMIT, PINNED_LIMIT, compileTerms, exampleKey, exampleReferences, mergeTerms, mutedRule,
   personalReferences, termKey, termMatches, vocabularyFor,
-  type EffectiveRule, type Example, type GlossaryRequest, type GlossaryViews, type Rule, type VocabularyItem,
+  type EffectiveRule, type Example, type GlossaryRequest, type GlossaryViews, type Rule,
 } from '@miorin/text-morphisms/glossary'
 import { acronymView } from './acronyms.js'
 import {
   CANDIDATE_BATCH_LIMIT, CANDIDATE_LIMIT, GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validId,
   validateCandidate, validateExamples, validateExcludedExamples, validateSpellings, validateStoredCandidates,
-  validateTerms, type Candidate, type CandidateList, type StoredCandidate,
+  validateTerms, type Candidate, type CandidateList, type GlossaryVersion, type GlossaryView, type Preferences,
+  type ResolvedGlossary, type StoredCandidate, type WorkspaceExamples,
 } from './glossary.js'
 import {
   bundledGlossary, currentSource, parseSource, prepareSource, updateSource,
-  type Source, type SourceInfo, type StoredSource,
+  type Source, type StoredSource,
 } from './glossary-source.js'
 
-export interface GlossaryVersion {
-  workspaceId: string | null
-  version: string
-}
-
-export interface ResolvedGlossary extends GlossaryVersion {
-  rules: EffectiveRule[]
-  baseEnabled: boolean
-}
+export type { GlossaryVersion, GlossaryView, ResolvedGlossary }
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
     'miorin/glossary/resolve'(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews | undefined>
   }
-}
-
-interface Preferences {
-  rules: Rule[]
-  selected: string[]
-  excluded: string[]
-}
-
-interface WorkspaceExamples {
-  examples: Example[]
-  excludedExamples: string[]
-}
-
-export interface GlossaryView extends GlossaryVersion, Preferences, WorkspaceExamples {
-  workspaces: { id: string, title: string, path: string }[]
-  globalSelected: string[]
-  globalExamples: Example[]
-  vocabulary: VocabularyItem[]
-  inherited: EffectiveRule[]
-  base: SourceInfo & { enabled: boolean }
 }
 
 interface Layer extends Preferences {

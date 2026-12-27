@@ -1,6 +1,38 @@
 import {
-  EXAMPLE_LIMIT, PINNED_LIMIT, cycleKeys, exampleKey, termKey, validExampleKey, validExampleText, type Example, type Rule,
+  EXAMPLE_LIMIT, PINNED_LIMIT, cycleKeys, exampleKey, termKey, validExampleKey, validExampleText,
+  type EffectiveRule, type Example, type Rule, type VocabularyItem,
 } from '@miorin/text-morphisms/glossary'
+import type { SourceInfo } from './glossary-source.js'
+
+export interface GlossaryVersion {
+  workspaceId: string | null
+  version: string
+}
+
+export interface ResolvedGlossary extends GlossaryVersion {
+  rules: EffectiveRule[]
+  baseEnabled: boolean
+}
+
+export interface Preferences {
+  rules: Rule[]
+  selected: string[]
+  excluded: string[]
+}
+
+export interface WorkspaceExamples {
+  examples: Example[]
+  excludedExamples: string[]
+}
+
+export interface GlossaryView extends GlossaryVersion, Preferences, WorkspaceExamples {
+  workspaces: { id: string, title: string, path: string }[]
+  globalSelected: string[]
+  globalExamples: Example[]
+  vocabulary: VocabularyItem[]
+  inherited: EffectiveRule[]
+  base: SourceInfo & { enabled: boolean }
+}
 
 // Shared by the Host and draft review. Only personal layers have a row limit.
 export const TERM_LIMIT = 1000

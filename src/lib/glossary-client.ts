@@ -4,7 +4,7 @@ import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import { termKey, type EffectiveRule, type Example, type Rule, type VocabularyItem } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
 import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateCandidateList, validateExamples, validateExcludedExamples } from './glossary.js'
-import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary-host.js'
+import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary.js'
 
 export type ManagerRequest =
   | { action: 'list', workspaceId: string | null }
