@@ -52,6 +52,11 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
+    "build": {
+      "bundledLib": [
+        "glossary-host.ts"
+      ]
+    },
     "client": {
       "platform": "web",
       "immediately": true,
