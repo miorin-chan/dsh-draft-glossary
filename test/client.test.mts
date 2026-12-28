@@ -13,34 +13,20 @@ const bundle = loadClientBundle(CLIENT_BUNDLE_URL, {
 })
 const plugin = bundle.plugin
 
-/** A test context wrapping test-kit's Cordis stand-in with a local registerFactory shim. */
-function fakeContext() {
-  const ctx = createTestContext()
-  const factories = new Map<string, { definition: Record<string, unknown>, component: (props: Record<string, unknown>) => any }>()
-  ctx.slots.registerFactory = (definition: Record<string, unknown>, component: (props: Record<string, unknown>) => any) => {
-    const name = definition.name as string
-    return ctx.effect(() => {
-      factories.set(name, { definition, component })
-      return () => { factories.delete(name) }
-    })
-  }
-  return { ctx, factories }
-}
-
 test('declares the services it injects', () => {
   assert.ok(Array.isArray(plugin.inject), 'inject must be an array')
   assert.deepEqual(plugin.inject, ['locale', 'slots'])
 })
 
 test('registers its labels and releases them on unload', () => {
-  const { ctx, factories } = fakeContext()
+  const ctx = createTestContext()
   plugin.apply(ctx)
 
   assert.equal(ctx.slots.has('conversation.input.right'), true)
   assert.equal(ctx.slots.has('plugins.bundle.config'), true)
   assert.equal(ctx.slots.size, 2)
-  const { definition, component } = factories.get('dsh-draft-glossary.review')!
-  assert.deepEqual(definition, { name: 'dsh-draft-glossary.review', scope: 'root', inline: true, locale: 'dsh-draft-glossary' })
+  const { options, component } = ctx.slots.factory('dsh-draft-glossary.review')!
+  assert.deepEqual(options, { name: 'dsh-draft-glossary.review', scope: 'root', inline: true, locale: 'dsh-draft-glossary' })
   const key = (contextId: string, workspaceId: string | null, text: string) => component({ contextId, workspaceId, text }).key
   assert.equal(key('note', null, 'a'), key('note', null, 'b'))
   assert.notEqual(key('note', null, 'a'), key('other', null, 'a'))
@@ -50,7 +36,7 @@ test('registers its labels and releases them on unload', () => {
 
   ctx.disposeSync()
   assert.equal(ctx.slots.size, 0)
-  assert.equal(factories.size, 0)
+  assert.equal(ctx.slots.factorySize, 0)
   assert.equal(ctx.locale.hasNamespace('dsh-draft-glossary'), false, 'disposing removes the locale namespace')
   ctx.assertClean()
 })
@@ -164,9 +150,9 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
     writable: true,
   })
 
-  const ctxBundle = fakeContext()
+  const ctx = createTestContext()
   const roots = bundle.createRootManager()
-  plugin.apply(ctxBundle.ctx)
+  plugin.apply(ctx)
   const h = bundle.react.createElement
 
   const head = {
@@ -175,7 +161,7 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
   }
 
   function makeComposer(sessionId: string, draft: string) {
-    const ComposerComponent = ctxBundle.ctx.slots.require('conversation.input.right').component
+    const ComposerComponent = ctx.slots.require('conversation.input.right').component
     const state = { draft, draftRev: 1, phase: 'plain' as const, occurrences: [] as [] }
     let slotMount: HTMLDivElement | null = null
     let editorEl: HTMLDivElement | null = null
@@ -217,7 +203,7 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
   }
 
   function makeTextReview(contextId: string, text: string) {
-    const factory = ctxBundle.factories.get('dsh-draft-glossary.review')!.component
+    const factory = ctx.slots.factory('dsh-draft-glossary.review')!.component
     const mounted = roots.mount(factory({
       contextId, workspaceId: null, text, read: () => text, replace: () => true, t: (k: string) => k,
     }))
@@ -241,15 +227,15 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
 
   function restore() {
     roots.unmountAll()
-    ctxBundle.ctx.disposeSync()
-    ctxBundle.ctx.assertClean()
+    ctx.disposeSync()
+    ctx.assertClean()
     Object.defineProperty(dom.window, 'setTimeout', { value: origWinSetTimeout, configurable: true, writable: true })
     Object.defineProperty(dom.window, 'clearTimeout', { value: origWinClearTimeout, configurable: true, writable: true })
     for (const fn of restoreGlobals.reverse()) fn()
     dom.restore()
   }
 
-  return { head, highlights, ctxBundle, makeComposer, makeTextReview, flush, restore }
+  return { head, highlights, ctx, makeComposer, makeTextReview, flush, restore }
 }
 
 test('mounts one static head stylesheet reused across session remounts with an inert anchor and cleans up on dispose', t => {
@@ -281,7 +267,7 @@ test('mounts one static head stylesheet reused across session remounts with an i
   assert.equal(styleNode.fakeSheet.insertCount, 0)
 
   // Disposing the plugin removes the head stylesheet; subsequent component unmount does not throw.
-  env.ctxBundle.ctx.disposeSync()
+  env.ctx.disposeSync()
   assert.equal(env.head.children.length, 0)
   assert.ok(!styleNode.sheet)
   s3.root.unmount()
@@ -353,7 +339,7 @@ test('tolerates unsupported ::highlight insertRule errors and cleans up cleanly 
   assert.equal(styleNode.fakeSheet.cssRules.length, 0)
 
   // Disposing while a Composer is active removes the head stylesheet cleanly.
-  env.ctxBundle.ctx.disposeSync()
+  env.ctx.disposeSync()
   assert.equal(env.head.children.length, 0)
   c1.root.unmount()
   assert.equal(env.highlights.size, 0)

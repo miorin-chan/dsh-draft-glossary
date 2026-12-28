@@ -94,7 +94,7 @@
     "@miorin/cs-ai-acronyms": "0.1.0",
     "@miorin/dsh-http-bridge": "0.1.0",
     "@miorin/dsh-plugin-knobs-ui": "0.1.2",
-    "@miorin/dsh-plugin-test-kit": "0.1.1",
+    "@miorin/dsh-plugin-test-kit": "link:../../packages/dsh-plugin-test-kit",
     "@miorin/text-morphisms": "0.1.0",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
