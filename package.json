@@ -1,6 +1,6 @@
 {
   "name": "@miorin/dsh-draft-glossary",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "license": "MIT",
   "description": "Check terminology locally as you type, paste or dictate.",
   "type": "module",
