@@ -4,7 +4,7 @@ import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import { termKey, type EffectiveRule, type Example, type Rule, type VocabularyItem } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
 import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateCandidateList, validateExamples, validateExcludedExamples } from './glossary.js'
-import type { GlossaryVersion, GlossaryView, ResolvedGlossary } from './glossary.js'
+import type { DiscoveredWorkspaceItem, GlossaryVersion, GlossaryView, ResolvedGlossary, WorkspaceDiscoveryView } from './glossary.js'
 
 export type ManagerRequest =
   | { action: 'list', workspaceId: string | null }
@@ -12,6 +12,10 @@ export type ManagerRequest =
   | { action: 'saveExamples', workspaceId: string | null, version: string, examples: Example[], excludedExamples: string[] }
   | { action: 'base', workspaceId: null, version: string, enabled: boolean }
   | { action: 'update', workspaceId: null, version: string }
+
+export type WorkspaceDiscoveryRequest =
+  | { action: 'listWorkspaces' }
+  | { action: 'saveWorkspaces', version: string, paths: string[] }
 
 type CheckRequest = GlossaryVersion & { action: 'check', sessionId: string }
 type ResolveRequest = { action: 'resolve', sessionId: string, workspaceId?: string | null }
@@ -125,12 +129,30 @@ export async function readGlossaryResponse(action: GlossaryRequest['action'], re
   }
 }
 
-function post(body: GlossaryRequest | CandidateRequest, signal?: AbortSignal) {
+function post(body: GlossaryRequest | CandidateRequest | WorkspaceDiscoveryRequest, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(body.action === 'update' ? 25000 : 8000)
   return fetchBridge(new URL('api/draft-glossary', document.baseURI), {
     method: 'POST', mode: 'same-origin', json: body,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
+}
+
+function discoveredWorkspaceItem(value: unknown): value is DiscoveredWorkspaceItem {
+  return record(value) && typeof value.title === 'string' && typeof value.path === 'string'
+    && typeof value.ready === 'boolean'
+    && typeof value.ruleCount === 'number' && Number.isInteger(value.ruleCount) && value.ruleCount >= 0
+    && typeof value.exampleCount === 'number' && Number.isInteger(value.exampleCount) && value.exampleCount >= 0
+}
+
+export async function workspaceDiscoveryRequest(body: WorkspaceDiscoveryRequest, signal?: AbortSignal): Promise<WorkspaceDiscoveryView> {
+  const raw = await readResponse(await post(body, signal))
+  if (!record(raw) || typeof raw.version !== 'string' || !raw.version
+    || !Array.isArray(raw.added) || !raw.added.every(discoveredWorkspaceItem)
+    || !Array.isArray(raw.recommended) || !raw.recommended.every(discoveredWorkspaceItem)) {
+    throw new Error('unavailable')
+  }
+  if (body.action === 'saveWorkspaces') notifyGlossary()
+  return { version: raw.version, added: raw.added, recommended: raw.recommended }
 }
 
 export async function candidateRequest(body: CandidateRequest, signal?: AbortSignal) {

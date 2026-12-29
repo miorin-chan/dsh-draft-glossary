@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -15,15 +16,17 @@ import {
 } from '@miorin/text-morphisms/glossary'
 import { acronymView } from './acronyms.js'
 import {
-  CANDIDATE_BATCH_LIMIT, CANDIDATE_LIMIT, GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validId,
-  validateCandidate, validateExamples, validateExcludedExamples, validateSpellings, validateStoredCandidates,
-  validateTerms, type Candidate, type CandidateList, type GlossaryVersion, type GlossaryView, type Preferences,
-  type ResolvedGlossary, type StoredCandidate, type WorkspaceExamples,
+  CANDIDATE_BATCH_LIMIT, CANDIDATE_LIMIT, GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, WORKSPACE_PATH_LIMIT,
+  validId, validateCandidate, validateExamples, validateExcludedExamples, validateSpellings, validateStoredCandidates,
+  validateTerms, validateWorkspacePaths, type Candidate, type CandidateList, type DiscoveredWorkspaceItem,
+  type GlossaryVersion, type GlossaryView, type Preferences, type ResolvedGlossary, type StoredCandidate,
+  type WorkspaceDiscoveryView, type WorkspaceExamples,
 } from './glossary.js'
 import {
   bundledGlossary, currentSource, parseSource, prepareSource, updateSource,
   type Source, type StoredSource,
 } from './glossary-source.js'
+import { createWorkspacePlanCache, normalizeWorkspacePath } from './workspace-plans.js'
 
 export type { GlossaryVersion, GlossaryView, ResolvedGlossary }
 
@@ -41,6 +44,7 @@ interface Layer extends Preferences {
 interface GlobalLayer extends Layer {
   enabled: boolean
   snapshot?: StoredSource
+  paths?: string[]
 }
 
 interface WorkspaceLayer extends Layer, WorkspaceExamples {
@@ -48,7 +52,9 @@ interface WorkspaceLayer extends Layer, WorkspaceExamples {
 }
 
 type Membership = Pick<Context, 'workspaceRegistry' | 'sessionPersistence'>
-type GlossaryResult = GlossaryView | ResolvedGlossary | GlossaryVersion | CandidateList | { enabled: boolean } | { accepted: number }
+type GlossaryResult =
+  | GlossaryView | ResolvedGlossary | GlossaryVersion | CandidateList | WorkspaceDiscoveryView
+  | { enabled: boolean } | { accepted: number }
 interface GlossaryStore {
   run(input: unknown, signal?: AbortSignal, beforeWrite?: () => Promise<void>): Promise<GlossaryResult>
 }
@@ -58,7 +64,7 @@ interface OpenGlossary extends GlossaryStore {
   close(): Promise<void>
 }
 
-function fail(code: 'invalid' | 'changed' | 'unavailable' | 'denied' | 'limit'): never {
+function fail(code: 'invalid' | 'changed' | 'unavailable' | 'denied' | 'limit' | 'duplicate' | 'missingPlan'): never {
   throw Object.assign(new Error(code), { code })
 }
 
@@ -106,7 +112,12 @@ const spec = {
     schema: schema((value): GlobalLayer => {
       if (!record(value) || typeof value.enabled !== 'boolean' || 'excludedExamples' in value) fail('invalid')
       const global = { ...layer(value, true), enabled: value.enabled }
-      return value.snapshot ? { ...global, snapshot: parseSource(value.snapshot) } : global
+      const paths = value.paths === undefined ? undefined : validateWorkspacePaths(value.paths)
+      return {
+        ...global,
+        ...(value.snapshot ? { snapshot: parseSource(value.snapshot) } : {}),
+        ...(paths !== undefined ? { paths } : {}),
+      }
     }),
   },
   tables: { workspaces: { valueSchema: schema((value): WorkspaceLayer => {
@@ -189,8 +200,42 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
   let global = domain.global.get()
   let snapshot = currentSource(bundled, global.snapshot)
   let base = prepareSource(snapshot)
+  const planCache = createWorkspacePlanCache()
   const lifetime = new AbortController()
   let tail = Promise.resolve()
+
+  const workspacesVersion = () => `workspaces:${global.rev}`
+
+  function listWorkspaces(): WorkspaceDiscoveryView {
+    const registered: { title: string; path: string }[] = []
+    const registeredByPath = new Map<string, string>()
+    for (const { title, defaultEnvironmentId } of ctx.workspaceRegistry.list()) {
+      let path: string
+      try {
+        path = normalizeWorkspacePath(ctx.workspaceRegistry.environments.mainDirectory(defaultEnvironmentId))
+      } catch {
+        continue
+      }
+      if (registeredByPath.has(path)) continue
+      const label = title.trim() || basename(path) || path
+      registeredByPath.set(path, label)
+      registered.push({ title: label, path })
+    }
+    const addedPaths = global.paths ?? []
+    const addedSet = new Set(addedPaths)
+    planCache.prune(new Set([...addedPaths, ...registered.map(item => item.path)]))
+
+    const describe = (path: string, title: string): DiscoveredWorkspaceItem => {
+      const loaded = planCache.read(path)
+      return { title, path, ready: loaded.ready, ruleCount: loaded.rules.length, exampleCount: loaded.examples.length }
+    }
+    const added = addedPaths.map(path => describe(path, registeredByPath.get(path) ?? (basename(path) || path)))
+    const recommended = registered
+      .filter(item => !addedSet.has(item.path))
+      .map(item => describe(item.path, item.title))
+      .sort((a, b) => Number(b.ready) - Number(a.ready))
+    return { version: workspacesVersion(), added, recommended }
+  }
 
   function read(id: string | null) {
     if (id !== null && (!validId(id) || !ctx.workspaceRegistry.get(id as WorkspaceId))) fail('changed')
@@ -220,7 +265,7 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     }
   }
 
-  async function saveGlobal(change: Preferences | { examples: Example[] } | { enabled: boolean } | { snapshot: Source }) {
+  async function saveGlobal(change: Preferences | { examples: Example[] } | { enabled: boolean } | { snapshot: Source } | { paths: string[] }) {
     const updated = 'snapshot' in change ? change.snapshot : undefined
     if (updated === snapshot) return
     const prepared = updated ? prepareSource(updated) : base
@@ -243,12 +288,22 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
 
   async function resolve({ sessionId, workspaceId, acronyms, references, examples }: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
     signal.throwIfAborted()
-    const id = sessionId === '' && workspaceId === undefined ? null : workspaceId
+    const isStandaloneGlobal = sessionId === '' && workspaceId === undefined
+    const id = isStandaloneGlobal ? null : workspaceId
     const { defaults, global, workspace } = await resolveScope(sessionId, id, signal)
+    const discovered = isStandaloneGlobal && global.paths?.length
+      ? global.paths.map(path => planCache.read(path)).filter(entry => entry.ready)
+      : []
     const views = examples === true
-      ? { examples: exampleReferences(global.examples, workspace.examples, workspace.excludedExamples) } : {}
+      ? { examples: exampleReferences(global.examples,
+        discovered.length ? discovered.flatMap(entry => entry.examples) : workspace.examples,
+        workspace.excludedExamples) } : {}
     if (!acronyms && !references) return Object.freeze(views)
-    const rules = mergeTerms(defaults, global.rules, workspace.rules)
+    const globalKeys = discovered.length ? new Set(global.rules.map(rule => termKey(rule.from))) : undefined
+    const extraRules = globalKeys
+      ? discovered.flatMap(entry => entry.rules).filter(rule => !globalKeys.has(termKey(rule.from)))
+      : []
+    const rules = mergeTerms(defaults, extraRules.length ? [...extraRules, ...global.rules] : global.rules, workspace.rules)
     const index = compileTerms(rules)
     return Object.freeze({
       ...views,
@@ -263,6 +318,31 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     lifetime.signal.throwIfAborted()
     if (!record(input)) fail('invalid')
     const { action, workspaceId: id, sessionId, version, enabled } = input
+    const enqueue = <T>(commit: () => Promise<T>) => {
+      const write = tail.then(async () => {
+        if (beforeWrite) await beforeWrite()
+        signal.throwIfAborted()
+        lifetime.signal.throwIfAborted()
+        return commit()
+      })
+      tail = write.then(() => {}, () => {})
+      return write
+    }
+    if (action === 'listWorkspaces') return listWorkspaces()
+    if (action === 'saveWorkspaces') {
+      if (!Array.isArray(input.paths)) fail('invalid')
+      if (input.paths.length > WORKSPACE_PATH_LIMIT) fail('limit')
+      const nextPaths = validateWorkspacePaths(input.paths.map(normalizeWorkspacePath))
+      return enqueue(async () => {
+        if (version !== workspacesVersion()) fail('changed')
+        const prev = new Set(global.paths ?? [])
+        for (const path of nextPaths) {
+          if (!prev.has(path) && !planCache.read(path).ready) fail('missingPlan')
+        }
+        await saveGlobal({ paths: nextPaths })
+        return listWorkspaces()
+      })
+    }
     if (action === 'resolve' || action === 'check') {
       const state = await resolveScope(sessionId, id, signal)
       const { workspaceId } = state
@@ -279,16 +359,6 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
     }
     if (id !== null && !validId(id)) fail('invalid')
     if (action === 'list') return list(id)
-    const enqueue = <T>(commit: () => Promise<T>) => {
-      const write = tail.then(async () => {
-        if (beforeWrite) await beforeWrite()
-        signal.throwIfAborted()
-        lifetime.signal.throwIfAborted()
-        return commit()
-      })
-      tail = write.then(() => {}, () => {})
-      return write
-    }
 
     if (action === 'candidateStatus' || action === 'collectCandidates') {
       if (!id || (action === 'collectCandidates' && !validId(sessionId))) fail('invalid')
@@ -383,7 +453,7 @@ function createStore(ctx: Membership, domain: Domain<typeof spec>, bundled: Sour
 
 const statuses = {
   invalid: 400, duplicate: 400, cycle: 400, limit: 400, vocabularyLimit: 400, exampleLimit: 400, pinnedLimit: 400,
-  changed: 409, update: 502, unavailable: 503,
+  missingPlan: 400, changed: 409, update: 502, unavailable: 503,
 }
 function errorCode(error: unknown): keyof typeof statuses {
   if (error instanceof SyntaxError) return 'invalid'

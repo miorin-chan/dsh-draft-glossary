@@ -42,6 +42,23 @@ export const GLOBAL_VOCABULARY_LIMIT = 2
 export const VOCABULARY_LIMIT = 8
 export const CANDIDATE_LIMIT = 100
 export const CANDIDATE_BATCH_LIMIT = 24
+export const WORKSPACE_PATH_LIMIT = 64
+export const WORKSPACE_PATH_LENGTH = 1024
+export const PLAN_REL_PATH = '.dsh/glossary-extract/plan.json'
+
+export interface DiscoveredWorkspaceItem {
+  title: string
+  path: string
+  ready: boolean
+  ruleCount: number
+  exampleCount: number
+}
+
+export interface WorkspaceDiscoveryView {
+  version: string
+  added: DiscoveredWorkspaceItem[]
+  recommended: DiscoveredWorkspaceItem[]
+}
 
 export type Candidate = {
   text: string
@@ -182,4 +199,20 @@ export function validateCandidateList(value: unknown): CandidateList {
     || !('enabled' in value) || typeof value.enabled !== 'boolean' || !('candidates' in value)) reject('invalid')
   const { workspaceId, version, enabled } = value
   return { workspaceId, version, enabled, candidates: validateStoredCandidates(value.candidates) }
+}
+
+export function validateWorkspacePaths(value: unknown): string[] {
+  if (!Array.isArray(value)) reject('invalid')
+  if (value.length > WORKSPACE_PATH_LIMIT) reject('limit')
+  const seen = new Set<string>()
+  const paths: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || /[\p{C}\p{Zl}\p{Zp}]/u.test(item)) reject('invalid')
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > WORKSPACE_PATH_LENGTH) reject('invalid')
+    if (seen.has(trimmed)) reject('duplicate')
+    seen.add(trimmed)
+    paths.push(trimmed)
+  }
+  return paths
 }

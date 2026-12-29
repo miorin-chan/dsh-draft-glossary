@@ -4,6 +4,7 @@ import { KnobRow, KnobsPanel, KNOBS_DANGER_CLASS, KNOBS_PREVIEW_CLASS } from '@m
 import { cycleKeys, EXAMPLE_LENGTH, EXAMPLE_LIMIT, mutedRule, PINNED_LIMIT, termKey, termMatches, type EffectiveRule, type Rule } from '@miorin/text-morphisms/glossary'
 import { exampleRequest, type ExampleChange, type ExampleEdit } from './example-manager.js'
 import { createExamplePanel, exampleStyles } from './example-panel.js'
+import { createWorkspacePanel, workspaceStyles } from './workspace-panel.js'
 import { GLOBAL_VOCABULARY_LIMIT, VOCABULARY_LIMIT, TERM_LENGTH, TERM_LIMIT, TERM_WORDS, validateTerms } from './glossary.js'
 import { candidateRequest, glossaryRequest, type CandidateReview, type GlossaryCatalog, type ManagerRequest } from './glossary-client.js'
 import type { GlossaryLabel, glossaryText } from './glossary-labels.js'
@@ -17,6 +18,7 @@ type RequestState = { controller: AbortController, writing: boolean }
 
 const styles = `
 ${exampleStyles}
+${workspaceStyles}
 .draft-glossary-tabs{align-self:flex-start;max-width:100%;margin:4px 0 10px}
 .draft-glossary-edit[role=dialog]{width:min(440px,100%);max-height:100%}
 .draft-glossary-body{min-height:0;overflow:auto;overflow-wrap:anywhere}
@@ -112,12 +114,14 @@ export function createGlossaryPanel(ui: GlossaryUi) {
   const { createElement: h, Fragment, useState, useEffect, useMemo, useRef, useId } = React
   const { Button, Modal, Menu, IconChevronDownOutlineRegular, Input, Switch, Tag, SegmentedControl } = ui
   const ExamplePanel = createExamplePanel(ui)
+  const WorkspacePanel = createWorkspacePanel(ui)
 
   return function GlossaryPanel({ t }: PanelProps) {
     const [catalog, setCatalog] = useState<GlossaryCatalog>()
     const [scope, setScope] = useState<string | null>(null)
     const [menu, setMenu] = useState(false)
-    const [tab, setTab] = useState<'terms' | 'examples'>('terms')
+    const [tab, setTab] = useState<'terms' | 'examples' | 'workspaces'>('terms')
+    const [workspacesBusy, setWorkspacesBusy] = useState(false)
     const [exampleEdit, setExampleEdit] = useState<ExampleEdit>()
     const [exampleQuery, setExampleQuery] = useState('')
     const [showVocabulary, setShowVocabulary] = useState(false)
@@ -422,17 +426,22 @@ export function createGlossaryPanel(ui: GlossaryUi) {
     }
 
     return h(KnobsPanel, {
-      scope: 'draft-glossary', className: 'draft-glossary', heading: t('glossTitle'), styles, after: edit && editor(edit),
-    }, catalog && scopeRow(catalog), catalog && h(SegmentedControl<typeof tab>, {
-      id: tabId, label: t('glossTitle'), value: tab, className: 'draft-glossary-tabs', disabled: writing,
-      options: [{ value: 'terms', label: t('termTab') }, { value: 'examples', label: t('exampleTab') }],
+      scope: 'draft-glossary', className: 'draft-glossary', heading: t('glossTitle'), styles, after: tab !== 'workspaces' && edit && editor(edit),
+    }, catalog && tab !== 'workspaces' && scopeRow(catalog), catalog && h(SegmentedControl<typeof tab>, {
+      id: tabId, label: t('glossTitle'), value: tab, className: 'draft-glossary-tabs', disabled: writing || workspacesBusy,
+      options: [
+        { value: 'terms', label: t('termTab') },
+        { value: 'examples', label: t('exampleTab') },
+        { value: 'workspaces', label: t('workspaceTab') },
+      ],
       onChange: next => { setTab(next); setExampleEdit(undefined); setEdit(undefined); clearFeedback() },
     }), h('div', { role: 'tabpanel', id: `${tabId}-${tab}-panel`, 'aria-labelledby': `${tabId}-${tab}` },
-      tab === 'examples' && data ? h(ExamplePanel, {
-        key: scope, t, data, scopeLabel, locked, writing, feedback, edit: exampleEdit, save: saveExamples, review,
-        query: exampleQuery, setQuery: setExampleQuery,
-        begin: value => { setExampleEdit(value); clearFeedback() },
-      }) : h(Fragment, null, data && scope === null && baseRow(data), data && vocabularyRows(data),
-        !edit && feedback, result && entries(result))))
+      tab === 'workspaces' ? h(WorkspacePanel, { t, onBusyChange: setWorkspacesBusy })
+        : tab === 'examples' && data ? h(ExamplePanel, {
+          key: scope, t, data, scopeLabel, locked, writing, feedback, edit: exampleEdit, save: saveExamples, review,
+          query: exampleQuery, setQuery: setExampleQuery,
+          begin: value => { setExampleEdit(value); clearFeedback() },
+        }) : h(Fragment, null, data && scope === null && baseRow(data), data && vocabularyRows(data),
+          !edit && feedback, result && entries(result))))
   }
 }
