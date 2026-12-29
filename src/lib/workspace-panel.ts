@@ -42,14 +42,16 @@ function readPaths(value: GlossaryConfig | undefined): string[] {
 }
 
 export function createWorkspacePanel(ui: GlossaryUi) {
-  const { createElement: h, useEffect, useRef, useState, useSyncExternalStore } = React
+  const { createElement: h, useCallback, useEffect, useRef, useState, useSyncExternalStore } = React
   const { Button, Input, Switch, Tag } = ui
 
   return function WorkspacePanel({ t, form }: {
     t: ReturnType<typeof glossaryText>
     form: ConfigForm<GlossaryConfig>
   }) {
-    const snap = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getSnapshot)
+    const subscribe = useCallback((listener: () => void) => form.subscribe(listener), [form])
+    const getSnapshot = useCallback(() => form.getSnapshot(), [form])
+    const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
     const [view, setView] = useState<WorkspaceDiscoveryView>()
     const [pathInput, setPathInput] = useState('')
     const [loading, setLoading] = useState(true)

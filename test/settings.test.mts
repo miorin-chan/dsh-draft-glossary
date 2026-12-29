@@ -74,10 +74,25 @@ test('WorkspacePanel toggles baseEnabled, adds recommended and manual paths via 
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
   t.after(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct })
 
-  const form = createTestConfigForm<GlossaryConfig>({
+  const rawForm = createTestConfigForm<GlossaryConfig>({
     baseEnabled: true,
     paths: [dirMissing],
   })
+  const form: typeof rawForm = {
+    ...rawForm,
+    subscribe(listener) {
+      assert.equal(this, form)
+      return rawForm.subscribe(listener)
+    },
+    getSnapshot() {
+      assert.equal(this, form)
+      return rawForm.getSnapshot()
+    },
+    mutate(ops, rev) {
+      assert.equal(this, form)
+      return rawForm.mutate(ops, rev)
+    },
+  }
 
   const origDoc = globalThis.document
   Object.defineProperty(globalThis, 'document', { configurable: true, value: dom.document })
