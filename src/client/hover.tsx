@@ -28,14 +28,22 @@ export function Hover({ editor, ranges, children }: {
         show(undefined)
       }, 300)
     }
+    function onComposerScroll({ target }: Event) {
+      if (target instanceof Node && (target.contains(editor) || editor.contains(target))) dismiss()
+    }
     const events = new AbortController()
     const { signal } = events
     editor.addEventListener('pointermove', move, { signal })
     editor.addEventListener('pointerleave', leave, { signal })
     editor.addEventListener('pointerdown', dismiss, { signal })
     editor.addEventListener('keydown', dismiss, { signal })
+    editor.addEventListener('input', dismiss, { signal })
+    // The sticky composer sits inside the scrolling conversation. Capture only
+    // within the card so we still see the scroll port wrapping the editor.
+    const card = editor.closest('[data-composer-card]') ?? editor
+    card.addEventListener('scroll', onComposerScroll, { signal, capture: true })
     window.addEventListener('resize', dismiss, { signal })
-    window.addEventListener('scroll', dismiss, { signal, capture: true })
+    window.addEventListener('scroll', dismiss, { signal })
     return () => { cancel(); events.abort() }
   }, [editor, ranges])
   useLayoutEffect(() => {

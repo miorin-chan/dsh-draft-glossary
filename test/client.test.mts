@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import {
   assertEightLocaleParity,
   createTestContext,
@@ -192,7 +192,8 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
       )
     }
 
-    const mounted = roots.mount(h(Host))
+    // The conversation scroll port also contains the sticky composer.
+    const mounted = roots.mount(h('div', { 'data-conversation-scroll': '' }, h(Host)))
     return {
       root: {
         tags: () => (slotMount ? tagsOf(slotMount) : []),
@@ -235,8 +236,81 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
     dom.restore()
   }
 
-  return { head, highlights, ctx, makeComposer, makeTextReview, flush, restore }
+  return { head, highlights, ctx, makeComposer, makeTextReview, act: roots.act, flush, restore }
 }
+
+async function setupHover(t: TestContext) {
+  const env = setupDomEnv([{ from: 'github', to: 'GitHub', source: 'base' }])
+  t.after(env.restore)
+  t.after(swapGlobal('AbortController', window.AbortController))
+  t.after(swapGlobal('AbortSignal', window.AbortSignal))
+  t.after(swapGlobal('innerWidth', window.innerWidth))
+  // jsdom provides neither popovers nor layout for the highlighted range.
+  HTMLElement.prototype.showPopover = function () { this.dataset.open = '' }
+  HTMLElement.prototype.hidePopover = function () { delete this.dataset.open }
+  const { editor } = env.makeComposer('s1', '检查 github 上的项目')
+  await env.flush()
+  assert.ok(editor)
+  const [range] = env.highlights.values().next().value ?? []
+  assert.ok(range instanceof window.Range)
+  Object.assign(range, { getClientRects: () => [new window.DOMRect(10, 30, 60, 20)] })
+  const move = () => editor.dispatchEvent(Object.assign(new MouseEvent('pointermove', {
+    clientX: 40, clientY: 40,
+  }), { pointerType: 'mouse' }))
+  const panel = () => document.querySelector('.dg-hover[data-open]')
+  const chat = editor.closest('[data-conversation-scroll]')!
+  return { editor, chat, move, panel, act: env.act, flush: env.flush }
+}
+
+test('chat scroll leaves a pending hover on its original timer', async t => {
+  const { chat, move, panel, flush } = await setupHover(t)
+  const timer = t.mock.method(window, 'setTimeout')
+  move()
+  assert.ok(!panel())
+  chat.dispatchEvent(new Event('scroll'))
+  assert.equal(timer.mock.callCount(), 1)
+  await flush()
+  assert.match(panel()?.textContent ?? '', /github → GitHub/u)
+})
+
+test('chat scroll preserves the open suggestion and its actions', async t => {
+  const { chat, move, panel, flush, act } = await setupHover(t)
+  move()
+  await flush()
+  const original = panel()
+  assert.ok(original)
+  act(() => { chat.dispatchEvent(new Event('scroll')) })
+  assert.ok(panel() === original)
+  const actions = original.querySelectorAll('button')
+  assert.equal(actions.length, 2)
+  // The popover also lives under the composer card, outside the editor.
+  act(() => { original.dispatchEvent(new Event('scroll')) })
+  assert.ok(panel() === original)
+  act(() => { actions[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  assert.ok(!panel())
+})
+
+test('editor scroll, edits and exit cancel pending and visible suggestions', async t => {
+  const { editor, move, panel, flush, act } = await setupHover(t)
+  for (const [target, event] of [
+    [editor, new Event('scroll')], [editor.parentElement!, new Event('scroll')],
+    [editor.firstElementChild!, new Event('scroll')], [document, new Event('scroll', { bubbles: true })],
+    [window, new Event('scroll')], [window, new Event('resize')],
+    [editor, new Event('input')], [editor, new KeyboardEvent('keydown', { key: 'Escape' })],
+    [editor, new Event('pointerdown')], [editor, new Event('pointerleave')],
+  ] as const) {
+    move()
+    act(() => { target.dispatchEvent(event) })
+    await flush()
+    assert.ok(!panel(), `${event.type} should cancel the pending suggestion`)
+    move()
+    await flush()
+    assert.ok(panel())
+    act(() => { target.dispatchEvent(event) })
+    await flush()
+    assert.ok(!panel(), `${event.type} should close the suggestion`)
+  }
+})
 
 test('mounts one static head stylesheet reused across session remounts with an inert anchor and cleans up on dispose', t => {
   const env = setupDomEnv()
