@@ -4,8 +4,6 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type { SessionHeader } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-settings'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-// Bundled schema constructors from @deepseek-ai/schemastery 3.21.0, src/index.ts.
-import Schema from '@deepseek-ai/schemastery'
 import { jsonResponse, registerFetchRoute } from '@miorin/dsh-http-bridge/host'
 import { disableAutoSettingsForm, readVolatile, type VolatileLike } from '@miorin/dsh-plugin-knobs-ui/host'
 import {
@@ -21,11 +19,6 @@ import { bundledGlossary, prepareSource } from './glossary-source.js'
 import { createWorkspacePlanCache, normalizeWorkspacePath } from './workspace-plans.js'
 
 export type { GlossaryVersion, ResolvedGlossary }
-
-export const Config = Schema.object({
-  baseEnabled: Schema.boolean().default(true).volatile(),
-  paths: Schema.array(Schema.string()).default([]).volatile(),
-})
 
 export interface GlossaryHostConfig {
   readonly baseEnabled?: VolatileLike<boolean> | boolean
