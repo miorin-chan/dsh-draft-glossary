@@ -62,3 +62,20 @@ node ../../packages/dsh-plugin-shots/dist/cli.js --prebuilt --write scripts/shot
   另一次滚动后点击「采用」，草稿中的 `github` 改为 `GitHub`。
 - 换用多行草稿，分别在等待期和显示后滚动输入框内的草稿 30 像素。
   前者取消显示，后者收起卡片。继续输入、按 Escape 和将鼠标移出输入框与卡片也能关闭建议。
+
+### 自动复跑滚动对照
+
+在工作区根目录运行以下命令。第一条构建插件并执行常规页面检查和长会话回归，第二条只跑长会话回归。
+
+```sh
+node tools/dsh-verify-web.mts dsh-draft-glossary
+node tools/dsh-verify-web.mts dsh-draft-glossary/verify-scroll
+```
+
+[滚动回归脚本](../scripts/verify-scroll.mts)在一次性工作区预置消息，使用真实鼠标事件命中高亮词。
+脚本从鼠标移入时计时，核对实际滚动距离、输入框位移、草稿、焦点和建议的打开次数。
+聊天区双向滚动后还会检查卡片是否仍为原节点，并点击「采用」核对草稿内容。
+
+多行草稿的等待期对照多做一步。草稿滚动 30 像素后，在 300 毫秒等待期结束前滚回原位，让标记词回到静止的鼠标下方。
+如果滚动没有取消计时，建议就会出现。
+这样可以排除标记词移开后未命中造成的误判。
