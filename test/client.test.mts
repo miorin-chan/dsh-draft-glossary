@@ -15,10 +15,10 @@ const plugin = bundle.plugin
 
 test('declares the services it injects', () => {
   assert.ok(Array.isArray(plugin.inject), 'inject must be an array')
-  assert.deepEqual(plugin.inject, ['locale', 'slots'])
+  assert.deepEqual(plugin.inject, ['locale', 'slots', 'configForms'])
 })
 
-test('registers its labels and releases them on unload', () => {
+test('registers its labels, config subscription, and releases them on unload', () => {
   const ctx = createTestContext()
   plugin.apply(ctx)
 
@@ -250,7 +250,6 @@ test('mounts one static head stylesheet reused across session remounts with an i
   assert.equal(env.head.appends, 1)
   assert.equal(styleNode.writes, 1)
 
-  // Session switches with empty drafts render only an inert <span> anchor, never <style>, and do not touch CSSOM.
   const s1 = env.makeComposer('s1', '')
   assert.ok(s1.root.tags().includes('span[hidden]'))
   assert.ok(!s1.root.tags().includes('style'))
@@ -266,7 +265,6 @@ test('mounts one static head stylesheet reused across session remounts with an i
   assert.equal(styleNode.writes, 1)
   assert.equal(styleNode.fakeSheet.insertCount, 0)
 
-  // Disposing the plugin removes the head stylesheet; subsequent component unmount does not throw.
   env.ctx.disposeSync()
   assert.equal(env.head.children.length, 0)
   assert.ok(!styleNode.sheet)
@@ -286,19 +284,16 @@ test('isolates per-editor highlights and ::highlight rules across Composer and T
   const textReview = env.makeTextReview('note-1', 'check github')
   await env.flush()
 
-  // Static stylesheet stays a single head element and never rewrites textContent.
   assert.equal(env.head.children.length, 1)
   assert.equal(env.head.appends, 1)
   assert.equal(styleNode.writes, 1)
 
-  // Neither Composer nor TextReview renders a <style>; TextReview renders no hidden anchor either.
   assert.ok(!c1.root.tags().includes('style'))
   assert.ok(!c2.root.tags().includes('style'))
   assert.ok(!textReview.tags().includes('style'))
   assert.ok(!textReview.tags().includes('span[hidden]'))
   assert.ok(textReview.tags().includes('button'))
 
-  // Both native editors own distinct CSS.highlights keys and distinct ::highlight(...) CSSOM rules.
   assert.equal(env.highlights.size, 2)
   const [name1, name2] = [...env.highlights.keys()]
   assert.notEqual(name1, name2)
@@ -308,19 +303,16 @@ test('isolates per-editor highlights and ::highlight rules across Composer and T
   assert.match(sheet.cssRules[0]!.cssText, new RegExp(`^::highlight\\(${name1}\\)`, 'u'))
   assert.match(sheet.cssRules[1]!.cssText, new RegExp(`^::highlight\\(${name2}\\)`, 'u'))
 
-  // Unmounting TextReview leaves both Composers' highlights and CSS rules intact.
   textReview.unmount()
   assert.equal(env.highlights.size, 2)
   assert.equal(sheet.cssRules.length, 2)
 
-  // Unmounting Composer 1 removes only Composer 1's highlight and CSS rule; Composer 2 stays intact.
   c1.root.unmount()
   assert.equal(env.highlights.has(name1), false)
   assert.equal(env.highlights.has(name2), true)
   assert.equal(sheet.cssRules.length, 1)
   assert.match(sheet.cssRules[0]!.cssText, new RegExp(`^::highlight\\(${name2}\\)`, 'u'))
 
-  // Unmounting Composer 2 cleans up the remaining highlight and rule without leaking any rules.
   c2.root.unmount()
   assert.equal(env.highlights.size, 0)
   assert.equal(sheet.cssRules.length, 0)
@@ -338,7 +330,6 @@ test('tolerates unsupported ::highlight insertRule errors and cleans up cleanly 
   assert.equal(env.highlights.size, 1)
   assert.equal(styleNode.fakeSheet.cssRules.length, 0)
 
-  // Disposing while a Composer is active removes the head stylesheet cleanly.
   env.ctx.disposeSync()
   assert.equal(env.head.children.length, 0)
   c1.root.unmount()

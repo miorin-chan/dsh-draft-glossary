@@ -1,8 +1,15 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { exampleKey, type Example, type Rule } from '@miorin/text-morphisms/glossary'
-import { PLAN_REL_PATH, WORKSPACE_PATH_LENGTH, validateExamples, validateTerms } from './glossary.js'
+import { exampleKey, termKey, type Example, type Rule } from '@miorin/text-morphisms/glossary'
+import {
+  PLAN_REL_PATH,
+  VOCABULARY_LIMIT,
+  WORKSPACE_PATH_LENGTH,
+  validateExamples,
+  validateSpellings,
+  validateTerms,
+} from './glossary.js'
 
 const HAN_SHORT = /^[\p{Script=Han}]{1,3}$/u
 const CONTROL = /[\p{C}\p{Zl}\p{Zp}]/u
@@ -29,15 +36,27 @@ export function normalizeWorkspacePath(raw: unknown): string {
   return abs
 }
 
-export function parseWorkspacePlan(raw: unknown): { rules: Rule[]; examples: Example[] } {
+export interface ParsedWorkspacePlan {
+  rules: Rule[]
+  selected: string[]
+  examples: Example[]
+}
+
+export function parseWorkspacePlan(raw: unknown): ParsedWorkspacePlan {
   if (!isRecord(raw) || !Array.isArray(raw.rules)) fail('invalid')
-  const collected: { from: string; to: string }[] = []
+  const collected: { from: string; to: string | null }[] = []
+  const declaredTargets = new Set<string>()
   for (const entry of raw.rules) {
     if (!isRecord(entry) || typeof entry.from !== 'string') fail('invalid')
-    if (entry.to === null) continue
-    if (typeof entry.to !== 'string') fail('invalid')
     const from = entry.from.trim()
+    if (entry.to === null) {
+      collected.push({ from, to: null })
+      continue
+    }
+    if (typeof entry.to !== 'string') fail('invalid')
     const to = entry.to.trim()
+    declaredTargets.add(to)
+    // Skip auto-casing rules for polysemous brand words, while keeping them valid as `selected` vocabulary targets.
     if (from === to && entry.allowCollision === true) continue
     if (from !== to && HAN_SHORT.test(from.replace(/\s+/gu, ''))) {
       if (entry.evidence !== 'user' && entry.evidence !== 'candidate') fail('invalid')
@@ -45,6 +64,18 @@ export function parseWorkspacePlan(raw: unknown): { rules: Rule[]; examples: Exa
     collected.push({ from, to })
   }
   const rules = validateTerms(collected)
+  const ruleMap = new Map(rules.map(rule => [termKey(rule.from), rule]))
+
+  let selected: string[] = []
+  if (raw.selected !== undefined) {
+    const rawSelected = validateSpellings(raw.selected, VOCABULARY_LIMIT)
+    for (const word of rawSelected) {
+      if (!declaredTargets.has(word)) fail('invalid')
+      const own = ruleMap.get(termKey(word))
+      if (own && own.to !== word) fail('invalid')
+    }
+    selected = rawSelected
+  }
 
   const rawExamples = raw.examples === undefined ? [] : raw.examples
   if (!Array.isArray(rawExamples)) fail('invalid')
@@ -56,21 +87,22 @@ export function parseWorkspacePlan(raw: unknown): { rules: Rule[]; examples: Exa
     const key = exampleKey(text)
     if (seen.has(key)) continue
     seen.add(key)
-    deduped.push({ text })
+    if ('pinned' in item && item.pinned !== undefined && item.pinned !== true) fail('invalid')
+    deduped.push(item.pinned === true ? { text, pinned: true } : { text })
   }
   const examples = validateExamples(deduped)
-  return { rules, examples }
+  return { rules, selected, examples }
 }
 
-type CacheEntry = { mtimeMs: number; size: number; rules: Rule[]; examples: Example[] }
+type CacheEntry = ParsedWorkspacePlan & { mtimeMs: number; size: number; stamp: string }
 
 export type LoadedWorkspacePlan =
-  | { ready: true; rules: Rule[]; examples: Example[] }
-  | { ready: false; rules: []; examples: [] }
+  | (ParsedWorkspacePlan & { ready: true; stamp: string })
+  | { ready: false; stamp: 'missing'; rules: []; selected: []; examples: [] }
 
 export function createWorkspacePlanCache() {
   const cache = new Map<string, CacheEntry>()
-  const empty: LoadedWorkspacePlan = { ready: false, rules: [], examples: [] }
+  const empty: LoadedWorkspacePlan = { ready: false, stamp: 'missing', rules: [], selected: [], examples: [] }
 
   function read(dir: string): LoadedWorkspacePlan {
     const file = join(dir, PLAN_REL_PATH)
@@ -87,12 +119,13 @@ export function createWorkspacePlanCache() {
     }
     const hit = cache.get(dir)
     if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
-      return { ready: true, rules: hit.rules, examples: hit.examples }
+      return { ready: true, stamp: hit.stamp, rules: hit.rules, selected: hit.selected, examples: hit.examples }
     }
     try {
       const parsed = parseWorkspacePlan(JSON.parse(readFileSync(file, 'utf8')))
-      cache.set(dir, { mtimeMs: stat.mtimeMs, size: stat.size, ...parsed })
-      return { ready: true, ...parsed }
+      const stamp = `${Math.trunc(stat.mtimeMs)}:${stat.size}`
+      cache.set(dir, { mtimeMs: stat.mtimeMs, size: stat.size, stamp, ...parsed })
+      return { ready: true, stamp, ...parsed }
     } catch {
       cache.delete(dir)
       return empty

@@ -5,8 +5,9 @@ Bundle-specific rules for `@miorin/dsh-draft-glossary`, supplementing the enclos
 
 ## Scope
 
-This bundle checks drafts locally and owns the original `qwen3_glossary` domain.
-Keep transcription and model requests outside the bundle.
+This bundle checks drafts locally against the bundled offline base glossary
+and user-enabled `.dsh/glossary-extract/plan.json` files listed in `Config.paths`.
+Keep transcription, glossary extraction, and model requests outside the bundle.
 See [integration](docs/INTEGRATION.md).
 
 ## Documentation and locales

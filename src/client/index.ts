@@ -5,6 +5,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { GlossaryConfig } from '../lib/glossary.js'
+import { refreshGlossary } from '../lib/glossary-client.js'
 import { LABELS } from './labels.js'
 import { Composer, TextReview } from './composer.js'
 import type { TextEditor } from '../lib/review.js'
@@ -18,10 +21,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     [review]: { scope: 'root', props: TextEditor, locale: typeof locale }
   }
 }
-export const inject = ['locale', 'slots']
+export const inject = ['locale', 'slots', 'configForms']
 
 export function apply(ctx: Context) {
   ctx.effect(() => ctx.locale.register(locale, LABELS))
+  const form = ctx.configForms.get<GlossaryConfig>(locale)
+  ctx.effect(() => form.subscribe(() => refreshGlossary()), `${locale}: config`)
   let styleElement: HTMLStyleElement | null = null
   ctx.effect(() => {
     if (typeof document === 'undefined' || !document.head) return () => {}
@@ -59,5 +64,5 @@ export function apply(ctx: Context) {
     props => createElement(Composer, { ...props, registerHighlight, key: props.sessionId })))
   const settings = 'plugins.bundle.config'
   ctx.slots.inject(settings, () => ctx.slots.register({ name: settings, key: '@miorin/dsh-draft-glossary', locale },
-    props => props.view === 'page' ? createElement(Settings, { language: ctx.locale.getLocale().active }) : null))
+    props => props.view === 'page' ? createElement(Settings, { language: ctx.locale.getLocale().active, form }) : null))
 }

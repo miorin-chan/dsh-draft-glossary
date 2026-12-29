@@ -1,9 +1,12 @@
 import * as React from 'react'
-import { KnobRow, KNOBS_DANGER_CLASS, KNOBS_PREVIEW_CLASS } from '@miorin/dsh-plugin-knobs-ui'
-import { WORKSPACE_PATH_LIMIT, type WorkspaceDiscoveryView } from './glossary.js'
-import { workspaceDiscoveryRequest } from './glossary-client.js'
+import type * as Primitives from '@deepseek-ai/dsh-client-ui-primitives'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import { KnobRow, KnobsPanel, KNOBS_DANGER_CLASS, KNOBS_PREVIEW_CLASS } from '@miorin/dsh-plugin-knobs-ui'
+import { WORKSPACE_PATH_LIMIT, type GlossaryConfig, type WorkspaceDiscoveryView } from './glossary.js'
+import { notifyGlossary, validateWorkspacePathRequest, workspaceDiscoveryRequest } from './glossary-client.js'
 import type { GlossaryLabel, glossaryText } from './glossary-labels.js'
-import type { GlossaryUi } from './glossary-panel.js'
+
+export type GlossaryUi = Pick<typeof Primitives, 'Button' | 'Input' | 'Switch' | 'Tag'>
 
 export const workspaceStyles = `
 .draft-glossary-workspaces{display:grid;gap:8px;min-width:0}
@@ -11,6 +14,8 @@ export const workspaceStyles = `
 .draft-glossary-ws-add{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;margin-top:6px}
 .draft-glossary-ws-add .draft-glossary-ws-input{box-sizing:border-box;flex:1 1 200px;width:auto;min-width:0}
 .draft-glossary-ws-muted{opacity:0.55}
+.draft-glossary-feedback{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.draft-glossary-feedback[role=alert]{color:var(--dsw-alias-state-error-primary)}
 `
 
 const errors = {
@@ -18,168 +23,254 @@ const errors = {
   missingPlan: 'wsMissingPlan',
   duplicate: 'wsDuplicate',
   limit: 'wsLimit',
-  changed: 'glossChanged',
-  denied: 'glossDenied',
+  readOnly: 'readOnly',
+  saveFailed: 'saveFailed',
   unavailable: 'glossUnavailable',
 } as const satisfies Record<string, GlossaryLabel>
 
-function hasErrorCode(error: unknown): error is { code: keyof typeof errors } {
+type ErrorKey = keyof typeof errors
+
+function hasErrorCode(error: unknown): error is { code: ErrorKey } {
   return typeof error === 'object' && error !== null && 'code' in error
     && typeof error.code === 'string' && Object.hasOwn(errors, error.code)
 }
 
-export function createWorkspacePanel(ui: Pick<GlossaryUi, 'Button' | 'Input' | 'Tag'>) {
-  const { createElement: h, useState, useEffect, useRef } = React
-  const { Button, Input, Tag } = ui
+function readPaths(value: GlossaryConfig | undefined): string[] {
+  return Array.isArray(value?.paths)
+    ? value.paths.filter((entry): entry is string => typeof entry === 'string')
+    : []
+}
 
-  return function WorkspacePanel({ t, onBusyChange }: {
+export function createWorkspacePanel(ui: GlossaryUi) {
+  const { createElement: h, useEffect, useRef, useState, useSyncExternalStore } = React
+  const { Button, Input, Switch, Tag } = ui
+
+  return function WorkspacePanel({ t, form }: {
     t: ReturnType<typeof glossaryText>
-    onBusyChange?: (busy: boolean) => void
+    form: ConfigForm<GlossaryConfig>
   }) {
+    const snap = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getSnapshot)
     const [view, setView] = useState<WorkspaceDiscoveryView>()
     const [pathInput, setPathInput] = useState('')
-    const [pending, setPending] = useState(true)
-    const [error, setError] = useState<keyof typeof errors>()
-    const [notice, setNotice] = useState<'glossSaved'>()
+    const [loading, setLoading] = useState(true)
+    const [saving, setSaving] = useState(false)
+    const [error, setError] = useState<ErrorKey>()
+    const [refreshTick, setRefreshTick] = useState(0)
     const alive = useRef(true)
     const activeWrite = useRef<AbortController | undefined>(undefined)
 
+    const ready = snap.status === 'ready' && snap.revision !== undefined
+    const writable = ready && snap.writable
+    const baseEnabled = snap.value?.baseEnabled !== false
+    const locked = saving || !writable
+
     useEffect(() => {
       alive.current = true
-      const controller = new AbortController()
-      void workspaceDiscoveryRequest({ action: 'listWorkspaces' }, controller.signal).then(
-        next => {
-          if (!alive.current || controller.signal.aborted) return
-          setView(next)
-          setPending(false)
-        },
-        err => {
-          if (!alive.current || controller.signal.aborted) return
-          setError(hasErrorCode(err) ? err.code : 'unavailable')
-          setPending(false)
-        },
-      )
       return () => {
         alive.current = false
-        controller.abort()
         activeWrite.current?.abort()
       }
     }, [])
 
     useEffect(() => {
-      onBusyChange?.(pending)
-    }, [pending, onBusyChange])
+      const controller = new AbortController()
+      setLoading(true)
+      void workspaceDiscoveryRequest({ action: 'listWorkspaces' }, controller.signal).then(
+        next => {
+          if (!alive.current || controller.signal.aborted) return
+          setView(next)
+          setError(prev => (prev === 'unavailable' ? undefined : prev))
+          setLoading(false)
+        },
+        err => {
+          if (!alive.current || controller.signal.aborted) return
+          setError(hasErrorCode(err) ? err.code : 'unavailable')
+          setLoading(false)
+        },
+      )
+      return () => { controller.abort() }
+    }, [snap.revision, refreshTick])
 
-    async function loadList() {
-      if (activeWrite.current) return
-      setPending(true)
+    async function toggleBase(next: boolean) {
+      if (locked || snap.revision === undefined) return
+      setSaving(true)
       setError(undefined)
-      setNotice(undefined)
       try {
-        const next = await workspaceDiscoveryRequest({ action: 'listWorkspaces' })
+        const ok = await form.mutate([{ op: 'set', path: ['baseEnabled'], value: next }], snap.revision)
         if (!alive.current) return
-        setView(next)
-      } catch (err) {
-        if (!alive.current) return
-        setError(hasErrorCode(err) ? err.code : 'unavailable')
+        if (!ok) {
+          setError('saveFailed')
+          return
+        }
+        notifyGlossary()
+        setRefreshTick(n => n + 1)
+      } catch {
+        if (alive.current) setError('saveFailed')
       } finally {
-        if (alive.current) setPending(false)
+        if (alive.current) setSaving(false)
       }
     }
 
-    async function savePaths(nextPaths: string[], onDone?: () => void) {
-      if (!view || activeWrite.current) return
+    async function mutatePaths(nextPaths: string[], onDone?: () => void) {
+      const live = form.getSnapshot()
+      if (!live.writable || live.status !== 'ready' || live.revision === undefined) {
+        if (alive.current) setError('readOnly')
+        return
+      }
+      try {
+        const ok = await form.mutate([{ op: 'set', path: ['paths'], value: nextPaths }], live.revision)
+        if (!alive.current) return
+        if (!ok) {
+          setError('saveFailed')
+          return
+        }
+        notifyGlossary()
+        setRefreshTick(n => n + 1)
+        onDone?.()
+      } catch {
+        if (alive.current) setError('saveFailed')
+      }
+    }
+
+    async function addPath(raw: string, onDone?: () => void) {
+      if (locked || activeWrite.current) return
+      const candidate = raw.trim()
+      if (!candidate) return
       const controller = new AbortController()
       activeWrite.current = controller
-      setPending(true)
+      setSaving(true)
       setError(undefined)
-      setNotice(undefined)
       try {
-        const next = await workspaceDiscoveryRequest({
-          action: 'saveWorkspaces', version: view.version, paths: nextPaths,
-        }, controller.signal)
+        const normalized = await validateWorkspacePathRequest(candidate, controller.signal)
         if (!alive.current || controller.signal.aborted) return
-        setView(next)
-        setNotice('glossSaved')
-        onDone?.()
+        const live = form.getSnapshot()
+        if (!live.writable || live.status !== 'ready' || live.revision === undefined) {
+          setError('readOnly')
+          return
+        }
+        const currentPaths = readPaths(live.value)
+        if (currentPaths.includes(normalized) || view?.added.some(item => item.path === normalized)) {
+          setError('duplicate')
+          return
+        }
+        if (currentPaths.length >= WORKSPACE_PATH_LIMIT) {
+          setError('limit')
+          return
+        }
+        await mutatePaths([...currentPaths, normalized], onDone)
       } catch (err) {
         if (!alive.current || controller.signal.aborted) return
         setError(hasErrorCode(err) ? err.code : 'unavailable')
       } finally {
         if (activeWrite.current === controller) activeWrite.current = undefined
-        if (alive.current) setPending(false)
+        if (alive.current) setSaving(false)
       }
     }
 
-    const locked = pending
-    const reloadNeeded = Boolean(error && (!view || ['changed', 'denied', 'unavailable'].includes(error)))
+    async function removePath(targetPath: string) {
+      if (locked || activeWrite.current) return
+      const controller = new AbortController()
+      activeWrite.current = controller
+      setSaving(true)
+      setError(undefined)
+      try {
+        const currentPaths = readPaths(form.getSnapshot().value)
+        const filtered = currentPaths.filter(entry => entry !== targetPath)
+        const nextPaths = filtered.length < currentPaths.length
+          ? filtered
+          : (view?.added ?? []).filter(entry => entry.path !== targetPath).map(entry => entry.path)
+        await mutatePaths(nextPaths)
+      } finally {
+        if (activeWrite.current === controller) activeWrite.current = undefined
+        if (alive.current) setSaving(false)
+      }
+    }
+
     const feedback = error
       ? h('div', { role: 'alert', className: 'draft-glossary-feedback' },
           t(errors[error], { limit: WORKSPACE_PATH_LIMIT }),
-          reloadNeeded && h(Button, { size: 'sm', variant: 'outline', onClick: () => void loadList() }, t('glossReload')))
-      : notice
-        ? h('div', { role: 'status', className: 'draft-glossary-feedback' }, t(notice))
+          error === 'unavailable' && h(Button, {
+            size: 'sm', variant: 'outline', disabled: loading,
+            onClick: () => setRefreshTick(n => n + 1),
+          }, t('glossReload')))
+      : !writable && snap.status !== 'loading'
+        ? h('div', { role: 'status', className: 'draft-glossary-feedback' }, t('readOnly'))
         : null
 
     const submitInput = () => {
-      const candidate = pathInput.trim()
-      if (locked || !view || !candidate) return
-      void savePaths([...view.added.map(item => item.path), candidate], () => setPathInput(''))
+      if (locked || !pathInput.trim()) return
+      void addPath(pathInput, () => setPathInput(''))
     }
 
-    return h('div', { className: 'draft-glossary-workspaces' },
-      feedback,
-      view && (view.added.length === 0
-        ? h('div', { className: KNOBS_PREVIEW_CLASS, role: 'status' }, t('wsEmpty'))
-        : h('div', { className: 'draft-glossary-ws-list', role: 'region', 'aria-label': t('workspaceTab') },
-            view.added.map(item => h(KnobRow, {
-              key: item.path,
-              title: item.title,
-              wrap: 'wide',
-              indicator: h(Tag, { tone: item.ready ? 'info' : 'warning' },
-                item.ready ? t('wsCounts', { rules: item.ruleCount, examples: item.exampleCount }) : t('wsMissing')),
-              description: item.path,
-              control: h(Button, {
-                variant: 'outline', size: 'sm', className: KNOBS_DANGER_CLASS, disabled: locked,
-                onClick: () => void savePaths(view.added.filter(entry => entry.path !== item.path).map(entry => entry.path)),
-              }, t('remove')),
-            })))),
-      h(KnobRow, {
-        title: t('wsAddTitle'),
-        wrap: 'wide',
-        description: t('wsAddHint'),
-        extraCopy: h('div', { className: 'draft-glossary-ws-add' },
-          h(Input, {
-            className: 'draft-glossary-ws-input',
-            value: pathInput,
-            placeholder: t('wsAddPlaceholder'),
-            'aria-label': t('wsAddTitle'),
-            disabled: locked,
-            onChange: e => setPathInput(e.target.value),
-            onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) submitInput() },
-          }),
-          h(Button, {
-            variant: 'primary', size: 'sm', disabled: locked || !view || !pathInput.trim(),
-            onClick: submitInput,
-          }, t('wsJoin'))),
+    return h(KnobsPanel, {
+      scope: '@miorin/dsh-draft-glossary',
+      heading: t('glossTitle'),
+      styles: workspaceStyles,
+    },
+    feedback,
+    h(KnobRow, {
+      title: t('glossBase'),
+      indicator: view && h(Tag, { tone: 'neutral' }, t('glossCount', { count: view.base.count })),
+      description: view?.base.name ?? t('glossBaseHint'),
+      onTitleClick: locked ? undefined : () => { void toggleBase(!baseEnabled) },
+      control: h(Switch, {
+        label: t('glossBase'),
+        checked: baseEnabled,
+        disabled: locked,
+        onChange: next => { void toggleBase(next) },
       }),
-      view && view.recommended.length > 0 && h('div', { className: 'draft-glossary-workspaces' },
-        h(KnobRow, { title: t('wsRecommendTitle'), description: t('wsRecommendHint') }),
-        h('div', { className: 'draft-glossary-ws-list', role: 'region', 'aria-label': t('wsRecommendTitle') },
-          view.recommended.map(item => h('div', {
+    }),
+    view && (view.added.length === 0
+      ? h('div', { className: KNOBS_PREVIEW_CLASS, role: 'status' }, t('wsEmpty'))
+      : h('div', { className: 'draft-glossary-ws-list', role: 'region', 'aria-label': t('wsSectionTitle') },
+          view.added.map(item => h(KnobRow, {
             key: item.path,
-            className: item.ready ? undefined : 'draft-glossary-ws-muted',
-            'data-ready': String(item.ready),
-          }, h(KnobRow, {
             title: item.title,
             wrap: 'wide',
-            indicator: h(Tag, { tone: item.ready ? 'success' : 'neutral' },
-              item.ready ? t('wsCounts', { rules: item.ruleCount, examples: item.exampleCount }) : t('wsNoData')),
+            indicator: h(Tag, { tone: item.ready ? 'info' : 'warning' },
+              item.ready ? t('wsCounts', { rules: item.ruleCount, examples: item.exampleCount }) : t('wsMissing')),
             description: item.path,
             control: h(Button, {
-              variant: 'outline', size: 'sm', disabled: locked || !item.ready,
-              onClick: () => void savePaths([...view.added.map(entry => entry.path), item.path]),
-            }, t('wsJoin')),
-          }))))))
+              variant: 'outline', size: 'sm', className: KNOBS_DANGER_CLASS, disabled: locked,
+              onClick: () => { void removePath(item.path) },
+            }, t('remove')),
+          })))),
+    h(KnobRow, {
+      title: t('wsAddTitle'),
+      wrap: 'wide',
+      description: t('wsAddHint'),
+      extraCopy: h('div', { className: 'draft-glossary-ws-add' },
+        h(Input, {
+          className: 'draft-glossary-ws-input',
+          value: pathInput,
+          placeholder: t('wsAddPlaceholder'),
+          'aria-label': t('wsAddTitle'),
+          disabled: locked,
+          onChange: e => setPathInput(e.target.value),
+          onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) submitInput() },
+        }),
+        h(Button, {
+          variant: 'primary', size: 'sm', disabled: locked || !pathInput.trim(),
+          onClick: submitInput,
+        }, t('wsJoin'))),
+    }),
+    view && view.recommended.length > 0 && h('div', { className: 'draft-glossary-workspaces' },
+      h(KnobRow, { title: t('wsRecommendTitle'), description: t('wsRecommendHint') }),
+      h('div', { className: 'draft-glossary-ws-list', role: 'region', 'aria-label': t('wsRecommendTitle') },
+        view.recommended.map(item => h('div', {
+          key: item.path,
+          className: item.ready ? undefined : 'draft-glossary-ws-muted',
+          'data-ready': String(item.ready),
+        }, h(KnobRow, {
+          title: item.title,
+          wrap: 'wide',
+          indicator: h(Tag, { tone: item.ready ? 'success' : 'neutral' },
+            item.ready ? t('wsCounts', { rules: item.ruleCount, examples: item.exampleCount }) : t('wsNoData')),
+          description: item.path,
+          control: h(Button, {
+            variant: 'outline', size: 'sm', disabled: locked || !item.ready,
+            onClick: () => { void addPath(item.path) },
+          }, t('wsJoin')),
+        }))))))
   }
 }

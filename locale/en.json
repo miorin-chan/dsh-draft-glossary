@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Draft glossary",
-    "description": "Check draft terminology locally and choose which corrections to apply. Save examples per workspace for your chosen model to use when you enable examples in Dictation refinement.",
+    "description": "Check draft terminology locally and choose which corrections to apply. Enable project folders containing .dsh/glossary-extract/plan.json to share rules and examples with Dictation refinement.",
     "detail": "docs/DETAIL.md"
   }
 }

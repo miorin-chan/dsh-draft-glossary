@@ -1,17 +1,18 @@
 import { useState } from 'react'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { GlossaryConfig } from '../lib/glossary.js'
 import { glossaryText } from '../lib/glossary-labels.js'
-import { createGlossaryPanel } from '../lib/glossary-panel.js'
+import { createWorkspacePanel } from '../lib/workspace-panel.js'
 
 function loadPanel() {
   let ui: typeof import('@deepseek-ai/dsh-client-ui-primitives')
   try { ui = require('@deepseek-ai/dsh-client-ui-primitives') } catch { return null }
-  if (!ui?.Button || !ui.Modal || !ui.Menu || !ui.IconChevronDownOutlineRegular || !ui.Input || !ui.Switch || !ui.Tag
-    || !ui.SegmentedControl || !ui.Checkbox) return null
-  return createGlossaryPanel(ui)
+  if (!ui?.Button || !ui.Input || !ui.Switch || !ui.Tag) return null
+  return createWorkspacePanel(ui)
 }
 
-export function Settings({ language }: { language: string }) {
+export function Settings({ language, form }: { language: string; form: ConfigForm<GlossaryConfig> }) {
   const [Panel] = useState(loadPanel)
   const t = glossaryText(language)
-  return Panel ? <Panel t={t} /> : <p role="alert">{t('incompatible')}</p>
+  return Panel ? <Panel t={t} form={form} /> : <p role="alert">{t('incompatible')}</p>
 }

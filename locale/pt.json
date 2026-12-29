@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Glossário de rascunhos",
-    "description": "Revise os termos do rascunho localmente e escolha quais correções aplicar. Salve exemplos por espaço de trabalho e autorize o envio ao modelo escolhido em “Revisão do ditado”."
+    "description": "Revise os termos do rascunho localmente e escolha quais correções aplicar. Ative pastas com .dsh/glossary-extract/plan.json para compartilhar regras e exemplos com “Revisão do ditado”."
   }
 }

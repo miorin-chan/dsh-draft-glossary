@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Button, Checkbox, Modal, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { glossaryRequest, refreshGlossary, sessionWorkspace, useGlossary, verifyGlossary, type GlossaryScope } from '../lib/glossary-client.js'
-import { mutedRule, termKey, type TermMatch } from '@miorin/text-morphisms/glossary'
+import type { TermMatch } from '@miorin/text-morphisms/glossary'
 import { applySelection, applyTextSelection, atom, rebaseIgnored, suggestions, visibleMatches, type TextEditor } from '../lib/review.js'
 import { project, rangesFor, highlight } from './surface.js'
 import type { Label } from './labels.js'
@@ -23,19 +23,6 @@ interface Scan {
 }
 
 interface Continuation { text: string, version: string, checked: TermMatch[] }
-interface Notice { text: string, undo?: () => Promise<unknown> }
-
-async function disable(scope: GlossaryScope, item: TermMatch, signal: AbortSignal) {
-  const { workspaceId, version } = scope
-  const current = await glossaryRequest({ action: 'list', workspaceId }, signal)
-  if (current.version !== version) throw new Error('changed')
-  const key = item.muteKey ?? termKey(item.from)
-  const rule = mutedRule(current.rules, key)
-  const saved = await glossaryRequest({ action: 'save', workspaceId, version,
-    rules: [rule, ...current.rules.filter(entry => termKey(entry.from) !== key)] }, signal)
-  return { version: saved.version, undo: () => glossaryRequest({ action: 'save', workspaceId,
-    rules: current.rules, version: saved.version }) }
-}
 
 export function Composer(props: Props) {
   const { useInput, useWorkspaces, sessionId, inputActions, t, registerHighlight } = props
@@ -60,7 +47,7 @@ function Proofreader({ source, scope, t, registerHighlight }: {
   const anchor = React.useRef<HTMLSpanElement>(null)
   const [scan, setScan] = React.useState<Scan>()
   const [composing, setComposing] = React.useState(false)
-  const [notice, notify] = React.useState<Notice>()
+  const [notice, notify] = React.useState<string>()
   const resume = React.useRef<Continuation>(undefined)
   const ignored = React.useRef<{ text: string, items: readonly TermMatch[] }>({ text: '', items: [] })
   const name = 'draft-glossary-' + React.useId().replace(/[^\w-]/g, '')
@@ -121,11 +108,7 @@ function Proofreader({ source, scope, t, registerHighlight }: {
   }, [hasHighlight, name, registerHighlight])
   return <>
     {native && <span hidden ref={anchor} />}
-    {notice && <Toast key={notice.text} text={notice.text} onDone={() => notify(undefined)}
-      actions={notice.undo && [{ label: t('undo'), onClick: () => {
-        notify(undefined)
-        void notice.undo?.().catch(() => notify({ text: t('error') }))
-      } }]} />}
+    {notice && <Toast key={notice} text={notice} onDone={() => notify(undefined)} />}
     {active && <Review source={source} t={t} key={`${revision}-${scope.version}`} scan={scan} name={name}
       resume={resume} notify={notify}
       ignore={item => { ignored.current.items = [...ignored.current.items, item] }} />}
@@ -134,7 +117,7 @@ function Proofreader({ source, scope, t, registerHighlight }: {
 
 function Review({ scan, name, t, source, ignore, resume, notify }: {
   scan: Scan, name: string, t: Translate<Label>, source: Source, ignore(item: TermMatch): void
-  resume: React.RefObject<Continuation | undefined>, notify(message: Notice): void
+  resume: React.RefObject<Continuation | undefined>, notify(message: string): void
 }) {
   const { draft, editor, scope } = scan
   const [matches, setMatches] = React.useState(scan.matches)
@@ -153,7 +136,7 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
     else next.delete(item)
     choose(next)
   }
-  async function commit(items: TermMatch[], action: 'apply' | 'accept' | 'mute' = 'apply') {
+  async function commit(items: TermMatch[], action: 'apply' | 'accept' = 'apply') {
     if (running.current) return
     const controller = running.current = new AbortController()
     setBusy(true)
@@ -166,25 +149,19 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
           || project(editor, source.state)?.text !== draft.text) throw new Error('changed')
       } else if (source.read() !== draft.text) throw new Error('changed')
       const item = items[0]
-      if (action === 'mute') {
-        const { undo, version } = await disable(scope, item, controller.signal)
-        if (open) resume.current = { text: draft.text, version, checked: [...selected] }
-        notify({ text: `${t('muted')} · ${item.from} · ${t(scope.workspaceId ? 'workspace' : 'global')}`, undo })
-      } else {
-        if (open && action === 'accept' && matches.length > 1) {
-          const text = draft.text.slice(0, item.start) + item.to + draft.text.slice(item.end)
-          const delta = item.to.length - item.from.length
-          const checked = [...selected].filter(m => m !== item).map(m => m.start < item.start ? m
-            : { ...m, start: m.start + delta, end: m.end + delta })
-          resume.current = { text, version: scope.version, checked }
-        }
-        const applied = 'state' in source ? applySelection(source.inputActions, draft, items) : applyTextSelection(source, items)
-        if (!applied) throw new Error('changed')
+      if (open && action === 'accept' && matches.length > 1) {
+        const text = draft.text.slice(0, item.start) + item.to + draft.text.slice(item.end)
+        const delta = item.to.length - item.from.length
+        const checked = [...selected].filter(m => m !== item).map(m => m.start < item.start ? m
+          : { ...m, start: m.start + delta, end: m.end + delta })
+        resume.current = { text, version: scope.version, checked }
       }
+      const applied = 'state' in source ? applySelection(source.inputActions, draft, items) : applyTextSelection(source, items)
+      if (!applied) throw new Error('changed')
       setOpen(false)
     } catch {
       resume.current = undefined
-      if (!controller.signal.aborted) { setError(true); notify({ text: t('error') }); refreshGlossary() }
+      if (!controller.signal.aborted) { setError(true); notify(t('error')); refreshGlossary() }
     } finally {
       running.current = undefined
       setBusy(false)
@@ -198,7 +175,6 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
         toggle(item, false)
         setMatches(matches.filter(other => other !== item))
       }}>{t('ignore')}</Button>
-      <Button size="sm" disabled={busy} onClick={() => void commit([item], 'mute')}>{t(scope.workspaceId ? 'mute' : 'muteAll')}</Button>
     </div>
   }
   if (!matches.length) return null

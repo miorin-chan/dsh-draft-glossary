@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { exampleKey } from '@miorin/text-morphisms/glossary'
-import { validateExamples, validateExcludedExamples, validateTerms, TERM_LENGTH, TERM_LIMIT, TERM_WORDS } from '../lib/glossary.js'
+import {
+  TERM_LENGTH,
+  TERM_LIMIT,
+  TERM_WORDS,
+  VOCABULARY_LIMIT,
+  WORKSPACE_PATH_LIMIT,
+  validateExamples,
+  validateSpellings,
+  validateTerms,
+  validateWorkspacePaths,
+} from '../lib/glossary.js'
 
 const standard = (from: string) => ({ from, to: from })
 
@@ -35,7 +44,7 @@ test('invalid input, nonliteral expressions, controls and command fragments fail
   }
 })
 
-test('limits apply per personal layer and accept the maximum length, word count and row count', () => {
+test('limits apply per layer and accept maximum length, word count and row count', () => {
   const max = [standard('a'.repeat(TERM_LENGTH)), standard('foo '.repeat(TERM_WORDS).trim())]
   assert.deepEqual(validateTerms(max), max)
   assert.ok(TERM_LIMIT >= 500)
@@ -54,7 +63,11 @@ test('duplicates and alias cycles use normalized keys, case changes and chains r
   assert.deepEqual(validateTerms(rules), rules)
 })
 
-test('example validation preserves sentence spelling, order and dynamic shape, with separate canonical exclusion keys', () => {
+test('spellings, examples and workspace path validators enforce limits and uniqueness', () => {
+  assert.deepEqual(validateSpellings(['Atlas', 'DSH'], VOCABULARY_LIMIT), ['Atlas', 'DSH'])
+  assert.throws(() => validateSpellings(['Atlas', 'atlas'], VOCABULARY_LIMIT), { code: 'duplicate' })
+  assert.throws(() => validateSpellings(Array.from({ length: VOCABULARY_LIMIT + 1 }, (_, i) => `W${i}`), VOCABULARY_LIMIT), { code: 'vocabularyLimit' })
+
   const text = 'Cafe\u0301   API。'
   const items = [{ text: `  ${text}  `, pinned: true }, { text: 'Café api。' }, { text: 'Café API！' }]
   const before = structuredClone(items)
@@ -66,13 +79,9 @@ test('example validation preserves sentence spelling, order and dynamic shape, w
   }
   const max = Array.from({ length: 500 }, (_, i) => ({ text: '🙂'.repeat(93) + String(i).padStart(3, '0') }))
   assert.deepEqual(validateExamples(max), max)
-  const keys = max.map(item => item.text)
-  assert.deepEqual(validateExcludedExamples(keys), keys)
-  assert.throws(() => validateExcludedExamples([...keys, 'one more']), { code: 'exampleLimit' })
-  const expanded = exampleKey('\u0958'.repeat(96))
-  assert.ok(expanded.length > 96)
-  assert.deepEqual(validateExcludedExamples([expanded]), [expanded])
-  for (const bad of [null, new Array(1), [true], [text], [' Café API。'], ['Café  API。']]) {
-    assert.throws(() => validateExcludedExamples(bad), { code: 'invalid' })
-  }
+
+  assert.deepEqual(validateWorkspacePaths([' /a ', '/b']), ['/a', '/b'])
+  assert.throws(() => validateWorkspacePaths(['/a', '/a']), { code: 'duplicate' })
+  assert.throws(() => validateWorkspacePaths(['/a\n']), { code: 'invalid' })
+  assert.throws(() => validateWorkspacePaths(Array.from({ length: WORKSPACE_PATH_LIMIT + 1 }, (_, i) => `/p/${i}`)), { code: 'limit' })
 })

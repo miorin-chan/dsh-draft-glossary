@@ -1,8 +1,13 @@
 import {
-  EXAMPLE_LIMIT, PINNED_LIMIT, cycleKeys, exampleKey, termKey, validExampleKey, validExampleText,
-  type EffectiveRule, type Example, type Rule, type VocabularyItem,
+  EXAMPLE_LIMIT, PINNED_LIMIT, cycleKeys, exampleKey, termKey, validExampleText,
+  type EffectiveRule, type Example, type Rule,
 } from '@miorin/text-morphisms/glossary'
 import type { SourceInfo } from './glossary-source.js'
+
+export interface GlossaryConfig {
+  readonly baseEnabled?: boolean
+  readonly paths?: readonly string[]
+}
 
 export interface GlossaryVersion {
   workspaceId: string | null
@@ -14,38 +19,6 @@ export interface ResolvedGlossary extends GlossaryVersion {
   baseEnabled: boolean
 }
 
-export interface Preferences {
-  rules: Rule[]
-  selected: string[]
-  excluded: string[]
-}
-
-export interface WorkspaceExamples {
-  examples: Example[]
-  excludedExamples: string[]
-}
-
-export interface GlossaryView extends GlossaryVersion, Preferences, WorkspaceExamples {
-  workspaces: { id: string, title: string, path: string }[]
-  globalSelected: string[]
-  globalExamples: Example[]
-  vocabulary: VocabularyItem[]
-  inherited: EffectiveRule[]
-  base: SourceInfo & { enabled: boolean }
-}
-
-// Shared by the Host and draft review. Only personal layers have a row limit.
-export const TERM_LIMIT = 1000
-export const TERM_LENGTH = 80
-export const TERM_WORDS = 12
-export const GLOBAL_VOCABULARY_LIMIT = 2
-export const VOCABULARY_LIMIT = 8
-export const CANDIDATE_LIMIT = 100
-export const CANDIDATE_BATCH_LIMIT = 24
-export const WORKSPACE_PATH_LIMIT = 64
-export const WORKSPACE_PATH_LENGTH = 1024
-export const PLAN_REL_PATH = '.dsh/glossary-extract/plan.json'
-
 export interface DiscoveredWorkspaceItem {
   title: string
   path: string
@@ -55,19 +28,18 @@ export interface DiscoveredWorkspaceItem {
 }
 
 export interface WorkspaceDiscoveryView {
-  version: string
+  base: SourceInfo
   added: DiscoveredWorkspaceItem[]
   recommended: DiscoveredWorkspaceItem[]
 }
 
-export type Candidate = {
-  text: string
-  source: 'raw' | 'polished'
-  edits: [number, number][]
-  restored: [number, number][]
-}
-export type StoredCandidate = Candidate & { id: string }
-export type CandidateList = { workspaceId: string, version: string, enabled: boolean, candidates: StoredCandidate[] }
+export const TERM_LIMIT = 1000
+export const TERM_LENGTH = 80
+export const TERM_WORDS = 12
+export const VOCABULARY_LIMIT = 8
+export const WORKSPACE_PATH_LIMIT = 64
+export const WORKSPACE_PATH_LENGTH = 1024
+export const PLAN_REL_PATH = '.dsh/glossary-extract/plan.json'
 
 function reject(code: 'invalid' | 'limit' | 'duplicate' | 'cycle' | 'vocabularyLimit' | 'exampleLimit' | 'pinnedLimit'): never {
   throw Object.assign(new Error(code), { code })
@@ -143,62 +115,8 @@ export function validateExamples(value: unknown): Example[] {
   return examples
 }
 
-export function validateExcludedExamples(value: unknown): string[] {
-  if (!Array.isArray(value)) reject('invalid')
-  if (value.length > EXAMPLE_LIMIT) reject('exampleLimit')
-  const keys = Array.from(value, (key: unknown) => {
-    if (!validExampleKey(key)) reject('invalid')
-    return key
-  })
-  if (new Set(keys).size !== keys.length) reject('duplicate')
-  return keys
-}
-
 export function validId(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
-}
-
-// The final sentence uses UTF-16 offsets. A deletion can leave a zero-width range.
-function ranges(text: string, value: unknown): [number, number][] {
-  if (!Array.isArray(value) || value.length > text.length + 1) reject('invalid')
-  const boundary = (i: number) => Number.isInteger(i) && i >= 0 && i <= text.length && !/[\uDC00-\uDFFF]/.test(text[i])
-  let previous = 0
-  return Array.from(value, (range: unknown) => {
-    if (!Array.isArray(range) || range.length !== 2) reject('invalid')
-    const [start, end] = range
-    if (!boundary(start) || !boundary(end) || start < previous || end < start) reject('invalid')
-    previous = end
-    return [start, end]
-  })
-}
-
-export function validateCandidate(item: unknown): Candidate {
-  if (!item || typeof item !== 'object' || Array.isArray(item) || !('text' in item) || !('source' in item)
-    || !('edits' in item) || !('restored' in item) || Object.keys(item).length !== 4) reject('invalid')
-  const { text, source } = item
-  if (!validExampleText(text) || text !== text.trim() || (source !== 'raw' && source !== 'polished')) reject('invalid')
-  return { text, source, edits: ranges(text, item.edits), restored: ranges(text, item.restored) }
-}
-
-export function validateStoredCandidates(value: unknown): StoredCandidate[] {
-  if (!Array.isArray(value)) reject('invalid')
-  if (value.length > CANDIDATE_LIMIT) reject('limit')
-  const rows = Array.from(value, (item: unknown) => {
-    if (!item || typeof item !== 'object' || !('id' in item) || !validId(item.id)) reject('invalid')
-    const { id, ...candidate } = item
-    return { id, ...validateCandidate(candidate) }
-  })
-  if (new Set(rows.map(row => row.id)).size !== rows.length
-    || new Set(rows.map(row => exampleKey(row.text))).size !== rows.length) reject('duplicate')
-  return rows
-}
-
-export function validateCandidateList(value: unknown): CandidateList {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !('workspaceId' in value) || !validId(value.workspaceId)
-    || !('version' in value) || typeof value.version !== 'string' || !value.version
-    || !('enabled' in value) || typeof value.enabled !== 'boolean' || !('candidates' in value)) reject('invalid')
-  const { workspaceId, version, enabled } = value
-  return { workspaceId, version, enabled, candidates: validateStoredCandidates(value.candidates) }
 }
 
 export function validateWorkspacePaths(value: unknown): string[] {

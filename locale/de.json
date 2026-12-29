@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Begriffe im Entwurf",
-    "description": "Prüfen Sie Begriffe im Entwurf lokal und wählen Sie die Korrekturen aus. Speichern Sie Beispielsätze pro Arbeitsbereich und geben Sie diese unter „Diktat überarbeiten“ für das gewählte Modell frei."
+    "description": "Prüfen Sie Begriffe im Entwurf lokal und wählen Sie die Korrekturen aus. Aktivieren Sie Projektordner mit .dsh/glossary-extract/plan.json, um Regeln und Beispiele mit „Diktat überarbeiten“ zu teilen."
   }
 }

@@ -1,32 +1,14 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type * as ReactModule from 'react'
 import { fetchBridge } from '@miorin/dsh-http-bridge/client'
-import { termKey, type EffectiveRule, type Example, type Rule, type VocabularyItem } from '@miorin/text-morphisms/glossary'
+import type { EffectiveRule } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
-import { GLOBAL_VOCABULARY_LIMIT, TERM_LIMIT, VOCABULARY_LIMIT, validateCandidateList, validateExamples, validateExcludedExamples } from './glossary.js'
-import type { DiscoveredWorkspaceItem, GlossaryVersion, GlossaryView, ResolvedGlossary, WorkspaceDiscoveryView } from './glossary.js'
+import type { DiscoveredWorkspaceItem, GlossaryVersion, ResolvedGlossary, WorkspaceDiscoveryView } from './glossary.js'
 
-export type ManagerRequest =
-  | { action: 'list', workspaceId: string | null }
-  | { action: 'save', workspaceId: string | null, version: string, rules: Rule[], selected?: string[], excluded?: string[] }
-  | { action: 'saveExamples', workspaceId: string | null, version: string, examples: Example[], excludedExamples: string[] }
-  | { action: 'base', workspaceId: null, version: string, enabled: boolean }
-  | { action: 'update', workspaceId: null, version: string }
-
-export type WorkspaceDiscoveryRequest =
-  | { action: 'listWorkspaces' }
-  | { action: 'saveWorkspaces', version: string, paths: string[] }
-
+export type WorkspaceDiscoveryRequest = { action: 'listWorkspaces' }
 type CheckRequest = GlossaryVersion & { action: 'check', sessionId: string }
 type ResolveRequest = { action: 'resolve', sessionId: string, workspaceId?: string | null }
-type GlossaryRequest = ManagerRequest | CheckRequest | ResolveRequest
-export type CandidateReview = { action: 'reviewCandidates', workspaceId: string, version: string }
-  & ({ enabled: boolean } | { accept: string[] } | { reject: string[] })
-type CandidateRequest = { action: 'listCandidates', workspaceId: string } | CandidateReview
-
-export type GlossaryCatalog = Omit<GlossaryView, 'base'> & {
-  base: Pick<GlossaryView['base'], 'name' | 'updatedAt' | 'count' | 'enabled'>
-}
+type GlossaryRequest = CheckRequest | ResolveRequest | WorkspaceDiscoveryRequest | { action: 'validatePath', path: string }
 
 export interface GlossaryScope extends GlossaryVersion {
   sessionId: string
@@ -37,7 +19,7 @@ export interface GlossaryScope extends GlossaryVersion {
 const channelName = 'dsh-draft-glossary'
 const listeners = new Set<() => void>()
 
-function notifyGlossary() {
+export function notifyGlossary() {
   refreshGlossary()
   // Only invalidate caches. No dictionary or draft content leaves this tab.
   try {
@@ -55,34 +37,13 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function rule(value: unknown): value is Rule {
+function effectiveRule(value: unknown): value is EffectiveRule {
   return record(value) && typeof value.from === 'string' && !!value.from.trim()
     && (value.to === null || typeof value.to === 'string')
     && (!('previous' in value) || (value.to === null && typeof value.previous === 'string'))
-}
-
-function effectiveRule(value: unknown): value is EffectiveRule {
-  return rule(value) && 'source' in value
+    && 'source' in value
     && (value.source === 'base' || value.source === 'global' || value.source === 'workspace')
     && (!('mixed' in value) || typeof value.mixed === 'boolean')
-}
-
-function workspace(value: unknown): value is GlossaryView['workspaces'][number] {
-  return record(value) && typeof value.id === 'string' && typeof value.title === 'string' && typeof value.path === 'string'
-}
-
-function baseInfo(value: unknown): value is GlossaryCatalog['base'] {
-  return record(value) && typeof value.name === 'string' && typeof value.updatedAt === 'string'
-    && typeof value.count === 'number' && typeof value.enabled === 'boolean'
-}
-
-function spellings(value: unknown, limit: number): value is string[] {
-  return Array.isArray(value) && value.length <= limit && value.every(text => typeof text === 'string' && !!text.trim())
-    && new Set(value.map(termKey)).size === value.length
-}
-
-function vocabularyItem(value: unknown): value is VocabularyItem {
-  return record(value) && typeof value.text === 'string' && (value.source === 'global' || value.source === 'workspace')
 }
 
 async function readResponse(response: Response): Promise<unknown> {
@@ -95,42 +56,20 @@ async function readResponse(response: Response): Promise<unknown> {
   return response.json()
 }
 
-// A draft only needs the effective rules. A management response must also
-// describe the inherited layer and every scope the user can switch to.
-export async function readGlossaryResponse(action: GlossaryRequest['action'], response: Response) {
+export async function readGlossaryResponse(action: 'resolve' | 'check', response: Response) {
   const result = await readResponse(response)
   if (!record(result)) throw new Error('unavailable')
-  const { workspaceId, version, rules, inherited, base, workspaces } = result
+  const { workspaceId, version, rules } = result
   if ((workspaceId !== null && typeof workspaceId !== 'string') || typeof version !== 'string') throw new Error('unavailable')
   if (action === 'check') return { workspaceId, version } satisfies GlossaryVersion
-  if (!Array.isArray(rules)) throw new Error('unavailable')
-  if (action === 'resolve') {
-    if (!rules.every(effectiveRule) || typeof result.baseEnabled !== 'boolean') throw new Error('unavailable')
-    return { workspaceId, version, rules, baseEnabled: result.baseEnabled } satisfies ResolvedGlossary
-  }
-  if (!rules.every(rule) || !Array.isArray(inherited) || !inherited.every(effectiveRule)
-    || !Array.isArray(workspaces) || !workspaces.every(workspace) || !baseInfo(base)) throw new Error('unavailable')
-  const { selected, excluded, globalSelected, vocabulary } = result
-  const limit = workspaceId === null ? GLOBAL_VOCABULARY_LIMIT : VOCABULARY_LIMIT
-  if (!spellings(selected, limit) || !spellings(excluded, workspaceId === null ? 0 : TERM_LIMIT)
-    || !spellings(globalSelected, workspaceId === null ? 0 : GLOBAL_VOCABULARY_LIMIT)
-    || !Array.isArray(vocabulary) || !vocabulary.every(vocabularyItem) || !spellings(vocabulary.map(item => item.text), limit)
-    || vocabulary.some(({ text, source }) => source === 'workspace' ? !workspaceId || !selected.includes(text)
-      : !(workspaceId === null ? selected : globalSelected).includes(text))) throw new Error('unavailable')
-  try {
-    const examples = validateExamples(result.examples)
-    const globalExamples = validateExamples(result.globalExamples)
-    const excludedExamples = validateExcludedExamples(result.excludedExamples)
-    if (workspaceId === null && (globalExamples.length || excludedExamples.length)) throw new Error()
-    return { workspaceId, version, rules, inherited, workspaces, base, selected, excluded, globalSelected, vocabulary,
-      examples, globalExamples, excludedExamples } satisfies GlossaryCatalog
-  } catch {
+  if (!Array.isArray(rules) || !rules.every(effectiveRule) || typeof result.baseEnabled !== 'boolean') {
     throw new Error('unavailable')
   }
+  return { workspaceId, version, rules, baseEnabled: result.baseEnabled } satisfies ResolvedGlossary
 }
 
-function post(body: GlossaryRequest | CandidateRequest | WorkspaceDiscoveryRequest, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(body.action === 'update' ? 25000 : 8000)
+function post(body: GlossaryRequest, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(8000)
   return fetchBridge(new URL('api/draft-glossary', document.baseURI), {
     method: 'POST', mode: 'same-origin', json: body,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -144,31 +83,31 @@ function discoveredWorkspaceItem(value: unknown): value is DiscoveredWorkspaceIt
     && typeof value.exampleCount === 'number' && Number.isInteger(value.exampleCount) && value.exampleCount >= 0
 }
 
+function baseInfo(value: unknown): value is WorkspaceDiscoveryView['base'] {
+  return record(value) && typeof value.name === 'string' && typeof value.count === 'number'
+    && typeof value.updatedAt === 'string'
+}
+
 export async function workspaceDiscoveryRequest(body: WorkspaceDiscoveryRequest, signal?: AbortSignal): Promise<WorkspaceDiscoveryView> {
   const raw = await readResponse(await post(body, signal))
-  if (!record(raw) || typeof raw.version !== 'string' || !raw.version
+  if (!record(raw) || !baseInfo(raw.base)
     || !Array.isArray(raw.added) || !raw.added.every(discoveredWorkspaceItem)
     || !Array.isArray(raw.recommended) || !raw.recommended.every(discoveredWorkspaceItem)) {
     throw new Error('unavailable')
   }
-  if (body.action === 'saveWorkspaces') notifyGlossary()
-  return { version: raw.version, added: raw.added, recommended: raw.recommended }
+  return { base: raw.base, added: raw.added, recommended: raw.recommended }
 }
 
-export async function candidateRequest(body: CandidateRequest, signal?: AbortSignal) {
-  const list = validateCandidateList(await readResponse(await post(body, signal)))
-  if (list.workspaceId !== body.workspaceId) throw new Error('unavailable')
-  if ('accept' in body) notifyGlossary()
-  return list
+export async function validateWorkspacePathRequest(path: string, signal?: AbortSignal): Promise<string> {
+  const raw = await readResponse(await post({ action: 'validatePath', path }, signal))
+  if (!record(raw) || typeof raw.path !== 'string' || !raw.path) throw new Error('unavailable')
+  return raw.path
 }
 
-export function glossaryRequest(body: ManagerRequest, signal?: AbortSignal): Promise<GlossaryCatalog>
 export function glossaryRequest(body: ResolveRequest, signal?: AbortSignal): Promise<ResolvedGlossary>
 export function glossaryRequest(body: CheckRequest, signal?: AbortSignal): Promise<GlossaryVersion>
-export async function glossaryRequest(body: GlossaryRequest, signal?: AbortSignal) {
-  const result = await readGlossaryResponse(body.action, await post(body, signal))
-  if (['save', 'saveExamples', 'base', 'update'].includes(body.action)) notifyGlossary()
-  return result
+export async function glossaryRequest(body: ResolveRequest | CheckRequest, signal?: AbortSignal) {
+  return readGlossaryResponse(body.action, await post(body, signal))
 }
 
 type WorkspaceCatalog = { readonly items: readonly Pick<WorkspaceView, 'sessionIds' | 'workspaceId'>[] }
@@ -178,7 +117,7 @@ export function sessionWorkspace(catalog: WorkspaceCatalog | null | undefined, s
 }
 
 // Sessions use host membership. A standalone editor explicitly chooses a
-// registered workspace or the global glossary without a session.
+// registered workspace or global scope without a session.
 export function useGlossary(
   React: Pick<typeof ReactModule, 'useEffect' | 'useState'>,
   sessionId: string | undefined,
@@ -193,8 +132,11 @@ export function useGlossary(
       request?.abort()
       const controller = request = new AbortController()
       try {
-        const result = await glossaryRequest({ action: 'resolve', sessionId,
-          workspaceId: sessionId ? workspaceId ?? undefined : workspaceId }, controller.signal)
+        const result = await glossaryRequest({
+          action: 'resolve',
+          sessionId,
+          workspaceId: sessionId ? workspaceId ?? undefined : workspaceId,
+        }, controller.signal)
         if (controller.signal.aborted) return
         if ((!sessionId || workspaceId) && result.workspaceId !== workspaceId) { set(undefined); return }
         const { version, rules, baseEnabled } = result

@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-import { mutedRule } from '@miorin/text-morphisms/glossary'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { createTestConfigForm, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
+import React from 'react'
 import { readGlossaryResponse } from '../lib/glossary-client.js'
+import type { GlossaryConfig } from '../lib/glossary.js'
 import { glossaryLabels, glossaryText } from '../lib/glossary-labels.js'
-import { changeGlossaryRule, editSelection, glossaryPage, glossaryRows, toggleExclusion } from '../lib/glossary-panel.js'
+import { createWorkspacePanel, type GlossaryUi } from '../lib/workspace-panel.js'
+
+function tempDir(t: TestContext, prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+function writePlan(root: string, plan: unknown) {
+  const dir = join(root, '.dsh', 'glossary-extract')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'plan.json')
+  writeFileSync(file, JSON.stringify(plan, null, 2), 'utf8')
+  return file
+}
 
 test('eight locales share the same settings labels and placeholders, including regional fallbacks', () => {
   const templates = (labels: Record<string, string>) => Object.fromEntries(
@@ -16,135 +35,165 @@ test('eight locales share the same settings labels and placeholders, including r
   for (const [locale, labels] of Object.entries(glossaryLabels)) {
     assert.deepEqual(templates(labels), templates(glossaryLabels.en), locale)
     const t = glossaryText(locale)
-    assert.equal(t('glossCount', { count: 0 }), labels.glossCount.replace('{count}', '0'))
-    assert.equal(t('glossInvalid', { words: 12, length: 80 }), labels.glossInvalid.replace('{length}', '80').replace('{words}', '12'))
+    assert.equal(t('glossCount', { count: 845 }), labels.glossCount.replace('{count}', '845'))
+    assert.equal(t('wsCounts', { rules: 3, examples: 2 }), labels.wsCounts.replace('{rules}', '3').replace('{examples}', '2'))
+    assert.equal(t('wsLimit', { limit: 64 }), labels.wsLimit.replace('{limit}', '64'))
   }
-  assert.equal(glossaryText('zh-Hans-CN')('glossAlias'), '别名')
+  assert.equal(glossaryText('zh-Hans-CN')('glossBase'), '基础词库')
   assert.equal(glossaryText('PT_br')('glossTitle'), glossaryLabels.pt.glossTitle)
-  assert.equal(glossaryText('unknown')('glossTitle'), 'Glossary')
+  assert.equal(glossaryText('unknown')('glossTitle'), 'Draft glossary')
 })
 
-test('the manager accepts complete catalogs and rejects malformed layers and disabled entries', async () => {
+test('readGlossaryResponse accepts resolve/check payloads and preserves error codes', async () => {
   const version = { workspaceId: null, version: 'v1' }
-  const inherited = [{ from: 'ai模型', to: 'AI模型', source: 'base', mixed: true }]
-  const view = {
-    ...version, rules: [{ from: 'ai模型', to: null, previous: 'AI 模型' }], inherited,
-    vocabulary: [], selected: [], globalSelected: [], excluded: [],
-    examples: [{ text: 'Use Atlas.', pinned: true }], globalExamples: [], excludedExamples: [],
-    workspaces: [{ id: 'w1', title: 'Work', path: '/work' }],
-    base: { name: 'Base', enabled: true, count: 1, updatedAt: '2026-01-01T00:00:00Z' },
-  }
-  for (const action of ['list', 'save', 'saveExamples', 'base', 'update'] as const) {
-    assert.deepEqual(await readGlossaryResponse(action, Response.json(view)), view)
-  }
-  for (const invalid of [
-    { rules: [{ from: 'ai模型', to: false }] }, { rules: [{ ...view.rules[0], previous: true }] },
-    { rules: [{ ...view.rules[0], to: 'AI模型' }] }, { inherited: [{ ...inherited[0], source: 'unknown' }] },
-    { workspaces: [{ id: 'w1' }] }, { base: { ...view.base, enabled: 'yes' } },
-    { selected: ['one', 'two', 'three'] }, { selected: ['ABC', 'abc'] }, { selected: [null] },
-    { excluded: ['Atlas'] }, { globalSelected: ['Atlas'] }, { vocabulary: [{ text: 'Atlas', source: 'base' }] },
-    { vocabulary: [{ text: 'Atlas', source: 'global' }] }, { vocabulary: undefined },
-    { examples: undefined }, { examples: [{ text: 'Hi', pinned: false }] }, { examples: [{ text: 'Hi', source: 'global' }] },
-    { examples: [{ text: 'a b' }, { text: 'a  b' }] }, { excludedExamples: ['Text'] }, { globalExamples: view.examples },
-  ]) {
-    await assert.rejects(readGlossaryResponse('list', Response.json({ ...view, ...invalid })), /unavailable/)
-  }
-  const local = { ...view, workspaceId: 'w1', globalSelected: ['Atlas'], vocabulary: [{ text: 'Atlas', source: 'global' }],
-    globalExamples: view.examples, excludedExamples: ['Use Atlas.'] }
-  assert.deepEqual(await readGlossaryResponse('list', Response.json(local)), local)
-  for (const invalid of [{ globalExamples: [{ text: 'two\nlines' }] }, { excludedExamples: ['a  b'] }, { excludedExamples: null }]) {
-    await assert.rejects(readGlossaryResponse('saveExamples', Response.json({ ...local, ...invalid })), /unavailable/)
-  }
-  const resolved = { ...version, rules: inherited, baseEnabled: false }
+  const rules = [{ from: 'ai模型', to: 'AI模型', source: 'base', mixed: true }]
+  const resolved = { ...version, rules, baseEnabled: false }
   assert.deepEqual(await readGlossaryResponse('check', Response.json(version)), version)
   assert.deepEqual(await readGlossaryResponse('resolve', Response.json(resolved)), resolved)
-  await assert.rejects(readGlossaryResponse('resolve', Response.json({ ...version, rules: inherited })), /unavailable/)
+  await assert.rejects(readGlossaryResponse('resolve', Response.json({ ...version, rules })), /unavailable/)
   await assert.rejects(readGlossaryResponse('check', Response.json({ version: 'v1' })), /unavailable/)
-  await assert.rejects(readGlossaryResponse('resolve', Response.json(view)), /unavailable/)
+  await assert.rejects(readGlossaryResponse('resolve', new Response(null, { status: 403 })), { code: 'denied' })
+  await assert.rejects(readGlossaryResponse('check', Response.json({ error: 'changed' }, { status: 409 })), { code: 'changed' })
+  await assert.rejects(readGlossaryResponse('resolve', new Response(null, { status: 503 })), { code: 'unavailable' })
 })
 
-test('permission, version conflict and failed updates retain distinct panel errors', async () => {
-  await assert.rejects(readGlossaryResponse('list', new Response(null, { status: 403 })), { code: 'denied' })
-  await assert.rejects(readGlossaryResponse('save', Response.json({ error: 'changed' }, { status: 409 })), { code: 'changed' })
-  await assert.rejects(readGlossaryResponse('update', Response.json({ error: 'update' }, { status: 502 })), { code: 'update' })
-  await assert.rejects(readGlossaryResponse('update', new Response(null, { status: 503 })), { code: 'unavailable' })
-})
+test('WorkspacePanel toggles baseEnabled, adds recommended and manual paths via ConfigForm, and removes missing paths', async t => {
+  const dirReady = tempDir(t, 'settings-ready-')
+  const dirEmpty = tempDir(t, 'settings-empty-')
+  const dirExt = tempDir(t, 'settings-ext-')
+  const dirNoPlan = tempDir(t, 'settings-noplan-')
+  const dirMissing = join(dirEmpty, 'removed-dir')
+  writePlan(dirReady, { rules: [{ from: 'DSH', to: 'DSH' }], examples: [{ text: '打开边记部面板。' }] })
+  writePlan(dirExt, { rules: [{ from: 'FVTT', to: 'FVTT' }], examples: [] })
 
-test('disabled personal spellings remain searchable and enabling differs from restoring inheritance', () => {
-  const inherited = [{ from: 'git hub', to: 'GitHub', source: 'global' }] as const
-  const rules = [{ from: 'Git Hub', to: 'GHE' }]
-  const muted = changeGlossaryRule(rules, 'git hub', mutedRule(rules, 'git hub'))
-  assert.deepEqual(muted, [{ from: 'Git Hub', to: null, previous: 'GHE' }])
-  const rows = glossaryRows({ rules: muted, inherited })
-  for (const query of ['git　hub', 'github', 'ghe']) {
-    assert.deepEqual(glossaryPage(rows, query, 0).items, [['git hub', { own: muted[0], parent: inherited[0] }]])
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  t.after(() => dom.restore())
+  const { createRoot } = await import('react-dom/client')
+  const { act } = React
+  const prevAct = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+  t.after(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct })
+
+  const form = createTestConfigForm<GlossaryConfig>({
+    baseEnabled: true,
+    paths: [dirMissing],
+  })
+
+  const origDoc = globalThis.document
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: dom.document })
+  Object.defineProperty(dom.document, 'baseURI', { configurable: true, value: 'https://local/' })
+  t.after(() => Object.defineProperty(globalThis, 'document', { configurable: true, value: origDoc }))
+
+  const origFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = origFetch })
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    if (body.action === 'validatePath') {
+      if (body.path === dirNoPlan) return Response.json({ error: 'missingPlan' }, { status: 400 })
+      return Response.json({ path: body.path })
+    }
+    const paths = form.getSnapshot().value?.paths ?? []
+    const added = paths.map(path => ({
+      title: path === dirMissing ? 'removed-dir' : path.split('/').at(-1)!,
+      path,
+      ready: path === dirReady || path === dirExt,
+      ruleCount: path === dirReady || path === dirExt ? 1 : 0,
+      exampleCount: path === dirReady ? 1 : 0,
+    }))
+    const recommended = [
+      { title: 'Ready WS', path: dirReady, ready: true, ruleCount: 1, exampleCount: 1 },
+      { title: 'Empty WS', path: dirEmpty, ready: false, ruleCount: 0, exampleCount: 0 },
+    ].filter(item => !paths.includes(item.path))
+    return Response.json({
+      base: {
+        name: 'CasePolice 2.2.1 · LobeHub 6.21.0',
+        url: '', aiUrl: '', speechUrl: '', mixedUrl: '',
+        speechCount: 72, mixedCount: 101, count: 845, updatedAt: '2026-01-01T00:00:00Z',
+      },
+      added,
+      recommended,
+    })
+  }) as typeof fetch
+
+  const ui: GlossaryUi = {
+    Button: ({ children, disabled, onClick, className }) =>
+      React.createElement('button', { type: 'button', disabled, onClick, className }, children),
+    Input: ({ value, onChange, onKeyDown, disabled, placeholder, className, 'aria-label': ariaLabel }) =>
+      React.createElement('input', { value, onChange, onKeyDown, disabled, placeholder, className, 'aria-label': ariaLabel }),
+    Switch: ({ checked, disabled, onChange, label }) =>
+      React.createElement('button', {
+        type: 'button', role: 'switch', 'aria-checked': String(checked), 'aria-label': label, disabled,
+        onClick: () => onChange(!checked),
+      }),
+    Tag: ({ children }) => React.createElement('span', { className: 'tag' }, children),
   }
-  const { from, previous } = muted[0]
-  assert.deepEqual(changeGlossaryRule(muted, 'git hub', { from, to: previous }), rules)
-  assert.deepEqual(changeGlossaryRule(muted, 'git hub', null), [])
-  const mask = changeGlossaryRule([], 'git hub', mutedRule([], 'git hub'))
-  assert.deepEqual(mask, [{ from: 'git hub', to: null }])
-  const restored = changeGlossaryRule(mask, 'git hub', null)
-  assert.deepEqual(glossaryRows({ rules: restored, inherited }).get('git hub'), { parent: inherited[0] })
-})
 
-test('personal rows precede global and base rows and flag cross-layer cycles', () => {
-  const inherited = [{ from: 'ai模型', to: 'AI模型', source: 'base' }, { from: '甲', to: '乙', source: 'global' }] as const
-  const rows = glossaryRows({ rules: [{ from: '乙', to: '甲' }], inherited })
-  assert.deepEqual([...rows.keys()], ['乙', '甲', 'ai模型'])
-  assert.ok(rows.get('甲')?.inactive && rows.get('乙')?.inactive)
-  assert.deepEqual(glossaryRows({ rules: [], inherited }).get('甲'), { parent: inherited[1] })
-  assert.equal(glossaryPage(rows, 'AI 模型', 0).items[0][1].parent?.to, 'AI模型')
-})
+  const Panel = createWorkspacePanel(ui)
+  const container = dom.document.createElement('div')
+  dom.document.body.appendChild(container)
+  const root = createRoot(container)
 
-test('blank aliases match the spelling while edits and deletes affect only the selected entry', () => {
-  const added = changeGlossaryRule([], undefined, { from: '  ', to: ' GitHub ' })
-  assert.deepEqual(added, [{ from: 'GitHub', to: 'GitHub' }])
-  const both = changeGlossaryRule(added, undefined, { from: 'Git Hub', to: 'GitHub' })
-  const edited = changeGlossaryRule(both, 'git hub', { from: '吉特哈布', to: 'GitHub' })
-  assert.deepEqual(edited, [{ from: '吉特哈布', to: 'GitHub' }, ...added])
-  assert.deepEqual(changeGlossaryRule(edited, '吉特哈布', null), added)
-})
-
-test('adding an alias to a standard spelling preserves case correction and selection until explicitly cleared', () => {
-  const original = changeGlossaryRule([], undefined, { from: '', to: 'Atlas' })
-  const selected = editSelection([], original, 'Atlas', true)
-  const both = changeGlossaryRule(original, 'atlas', { from: '阿特拉斯', to: ' Atlas ' })
-  assert.deepEqual(both, [{ from: '阿特拉斯', to: 'Atlas' }, ...original])
-  assert.deepEqual(editSelection(selected, both, 'Atlas', true), ['Atlas'])
-  assert.deepEqual(editSelection(selected, both, 'Atlas', false), [])
-  assert.deepEqual(editSelection(selected, [{ from: 'New', to: 'New' }], 'New', false), [])
-  assert.deepEqual(selected, ['Atlas'])
-})
-
-test('toggling one global exclusion never drops an earlier choice while the global list changes', () => {
-  const excluded = ['Gone', 'ios']
-  const next = toggleExclusion(excluded, 'Atlas')
-  assert.deepEqual(next, ['Gone', 'ios', 'Atlas'])
-  assert.deepEqual(toggleExclusion(next, 'iOS'), ['Gone', 'Atlas'])
-  assert.deepEqual(excluded, ['Gone', 'ios'])
-})
-
-test('duplicate, cyclic and invalid edits preserve the loaded personal layer', () => {
-  const rules = [{ from: 'Git Hub', to: 'GitHub' }, { from: 'VS Code', to: 'VS Code' }]
-  const original = structuredClone(rules)
-  assert.throws(() => changeGlossaryRule(rules, undefined, { from: '', to: 'vs CODE' }), { code: 'duplicate' })
-  assert.throws(() => changeGlossaryRule(rules, 'git hub', { from: 'VS　Code', to: 'VS' }), { code: 'duplicate' })
-  assert.throws(() => changeGlossaryRule(rules, undefined, { from: 'GitHub', to: 'Git Hub' }), { code: 'cycle' })
-  assert.throws(() => changeGlossaryRule(rules, 'vs code', { from: 'VS', to: ' ' }), { code: 'invalid' })
-  assert.throws(() => changeGlossaryRule(rules, undefined, { from: 'VS', to: 'Code', previous: 'VS' }), { code: 'invalid' })
-  assert.deepEqual(rules, original)
-})
-
-test('search filters the whole catalog before clamping to the last available page', () => {
-  const inherited = Array.from({ length: 101 }, (_, i) => ({ from: `Tool ${i}`, to: `Product${i}`, source: 'base' as const }))
-  const rows = glossaryRows({ rules: [{ from: 'Tool 99', to: 'Custom' }], inherited })
-  assert.equal(glossaryPage(rows, '', 0).items.length, 25)
-  const last = glossaryPage(rows, 'TOOL', 99)
-  assert.deepEqual([last.count, last.index, last.start, last.items.length], [101, 4, 100, 1])
-  for (const query of ['  tool   99 ', 'product99', 'CUSTOM']) {
-    const result = glossaryPage(rows, query, 4)
-    assert.deepEqual([result.count, result.index, result.items[0][0]], [1, 0, 'tool 99'])
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) {
+      await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+    }
   }
-  assert.deepEqual(glossaryPage(rows, 'no match', 2).items, [])
+
+  try {
+    await act(async () => { root.render(React.createElement(Panel, { t: glossaryText('zh'), form })) })
+    await flush()
+
+    // Base glossary switch toggles baseEnabled in ConfigForm.
+    const baseSwitch = container.querySelector('[role="switch"]') as HTMLButtonElement
+    assert.equal(baseSwitch.getAttribute('aria-checked'), 'true')
+    await act(async () => { baseSwitch.click() })
+    await flush()
+    assert.equal(form.getSnapshot().value?.baseEnabled, false)
+
+    // Missing path is shown and removable.
+    assert.ok(container.textContent?.includes('未找到词典'))
+    const removeBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === '移除')!
+    await act(async () => { removeBtn.click() })
+    await flush()
+    assert.deepEqual(form.getSnapshot().value?.paths, [])
+
+    // Recommended workspace without plan is disabled; ready workspace joins cleanly.
+    const recRegion = container.querySelector('[aria-label="推荐工作区"]')!
+    const recButtons = [...recRegion.querySelectorAll('button')]
+    assert.equal(recButtons[0].disabled, false)
+    assert.equal(recButtons[1].disabled, true)
+    await act(async () => { recButtons[0].click() })
+    await flush()
+    assert.deepEqual(form.getSnapshot().value?.paths, [dirReady])
+
+    // Manual path without plan.json reports wsMissingPlan without mutating ConfigForm.
+    const input = container.querySelector('input') as HTMLInputElement
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+    const setInput = async (val: string) => {
+      await act(async () => {
+        setter.call(input, val)
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      })
+    }
+    const addBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === '加入')!
+    await setInput(dirNoPlan)
+    await act(async () => { addBtn.click() })
+    await flush()
+    assert.ok(container.querySelector('[role="alert"]')?.textContent?.includes('plan.json'))
+    assert.deepEqual(form.getSnapshot().value?.paths, [dirReady])
+
+    // Duplicate path reports wsDuplicate.
+    await setInput(dirReady)
+    await act(async () => { addBtn.click() })
+    await flush()
+    assert.ok(container.querySelector('[role="alert"]')?.textContent?.includes('已在列表中'))
+
+    // Valid external path joins ConfigForm.
+    await setInput(dirExt)
+    await act(async () => { addBtn.click() })
+    await flush()
+    assert.deepEqual(form.getSnapshot().value?.paths, [dirReady, dirExt])
+  } finally {
+    await act(async () => { root.unmount() })
+  }
 })
