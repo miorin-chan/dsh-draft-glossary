@@ -51,8 +51,10 @@ await runDisposableWebProfile({
       await page.key('Escape')
       await openPackage(page, '@miorin/dsh-draft-glossary', 'en')
       await wait('.draft-glossary-rows')
-      await page.waitFor(`document.body.innerText.includes('Hover over a highlighted term')`, 4000)
+      await page.waitFor(`document.querySelector('.draft-glossary-search input')?.getAttribute('placeholder') === 'Search spellings or aliases'`, 4000)
       await shot('english')
+      await clickControl(page, byText('Overview', `${packageDetail('@miorin/dsh-draft-glossary')} [role="tab"]`), 'Overview tab')
+      await page.waitFor(`document.body.innerText.includes('View user guide')`, 4000)
       return
     }
     if (dark) await page.session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
@@ -123,9 +125,12 @@ await runDisposableWebProfile({
       await page.typeInto('.draft-glossary-edit input', 'TermCheck')
       await click(byText('保存'))
       await page.waitFor(`document.querySelector('.draft-glossary-rows')?.innerText.includes('TermCheck')`, 5000)
-      await clickControl(page, byText('停用', '.draft-glossary-rows button'), 'disable term row')
-      await clickControl(page, byText('启用', '.draft-glossary-rows button'), 'enable term row')
-      await page.waitFor(`!document.querySelector('.draft-glossary-rows')?.innerText.includes('已停用')`, 3000)
+      const disableLabel = english ? 'Disable' : '停用'
+      const enableLabel = english ? 'Enable' : '启用'
+      const disabledBadge = english ? 'Disabled' : '已停用'
+      await clickControl(page, byText(disableLabel, '.draft-glossary-rows button'), 'disable term row')
+      await clickControl(page, byText(enableLabel, '.draft-glossary-rows button'), 'enable term row')
+      await page.waitFor(`!document.querySelector('.draft-glossary-rows')?.innerText.includes(${JSON.stringify(disabledBadge)})`, 3000)
       const pkgSwitch = `${packageDetail('@miorin/dsh-draft-glossary')} [role="switch"]`
       await clickControl(page, q(pkgSwitch), 'disable draft glossary')
       await page.waitFor(`${q(pkgSwitch)}?.getAttribute('aria-checked') === 'false'`, 10_000)
