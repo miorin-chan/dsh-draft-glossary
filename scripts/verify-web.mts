@@ -24,6 +24,14 @@ await runDisposableWebProfile({
   checkErrors: false,
   setup: async ({ workspace }) => {
     await writeFile(join(workspace, 'github.md'), 'sample')
+    await mkdir(join(workspace, '.dsh/glossary-extract'), { recursive: true })
+    await writeFile(join(workspace, '.dsh/glossary-extract/plan.json'), JSON.stringify({
+      targetPath: '.',
+      mode: 'single',
+      rules: [{ from: 'Sideby', to: 'Sideby' }],
+      selected: ['Sideby'],
+      examples: [{ text: '打开边记部面板查看当前会话便笺。' }],
+    }))
   },
 }, async ({ page }) => {
   let failed = false
@@ -51,7 +59,7 @@ await runDisposableWebProfile({
       await page.key('Escape')
       await openPackage(page, '@miorin/dsh-draft-glossary', 'en')
       await wait('.draft-glossary-ws-input')
-      await page.waitFor(`document.body.innerText.includes('Base glossary')`, 4000)
+      await page.waitFor(`document.body.innerText.includes('Base glossary') && document.body.innerText.includes('1 rules · 1 examples')`, 4000)
       await shot('english')
       await clickControl(page, byText('Overview', `${packageDetail('@miorin/dsh-draft-glossary')} [role="tab"]`), 'Overview tab')
       await page.waitFor(`document.body.innerText.includes('View user guide')`, 4000)
@@ -116,8 +124,18 @@ await runDisposableWebProfile({
     await sleep(400)
     await shot('settings')
     if (!dark) {
-      await page.waitFor(`document.body.innerText.includes('基础词库')`, 4000)
-      const pkgSwitch = `${packageDetail('@miorin/dsh-draft-glossary')} [role="switch"]`
+      await page.waitFor(`document.body.innerText.includes('基础词库') && document.body.innerText.includes('1 条规则 · 1 条例句')`, 4000)
+      await clickControl(page, byText('加入', '.draft-glossary-workspaces button'), 'add recommended workspace')
+      await page.waitFor(`Boolean(${byText('移除', `${packageDetail('@miorin/dsh-draft-glossary')} button`)})`, 5000)
+      await click(bySel('[data-row-key^="session:"]'))
+      await wait(editor)
+      await page.eval(`(()=>{const el=document.querySelector('${editor}');el.focus();window.getSelection().selectAllChildren(el)})()`)
+      await sleep(150)
+      await page.session.send('Input.insertText', { text: '检查 sideby 面板' })
+      await count(1)
+      await openPackage(page, '@miorin/dsh-draft-glossary', 'zh')
+      await wait('.draft-glossary-ws-input')
+      const pkgSwitch = `${packageDetail('@miorin/dsh-draft-glossary')} [role="switch"]:not([aria-label="基础词库"])`
       await clickControl(page, q(pkgSwitch), 'disable draft glossary')
       await page.waitFor(`${q(pkgSwitch)}?.getAttribute('aria-checked') === 'false'`, 10_000)
       await click(bySel('[data-row-key^="session:"]'))
