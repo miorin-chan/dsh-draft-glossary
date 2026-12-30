@@ -91,6 +91,30 @@ test('normalizeWorkspacePath strips plan suffixes and parseWorkspacePlan preserv
   }), { code: 'invalid' })
 })
 
+test('dictation requires an explicit user correction and keeps authorization out of review rules', () => {
+  const correction = { from: '绘画', to: '会话', evidence: 'user', dictation: true }
+  const parsed = parseWorkspacePlan({ rules: [
+    correction,
+    { from: '发板', to: '发版', evidence: 'user' },
+    { from: '绘画课', to: null, dictation: false },
+  ] })
+  assert.deepEqual([...parsed.dictationKeys], ['绘画'])
+  assert.deepEqual(parsed.rules, [
+    { from: '绘画', to: '会话' }, { from: '发板', to: '发版' }, { from: '绘画课', to: null },
+  ])
+  for (const invalid of [
+    { dictation: null },
+    { dictation: 'true' },
+    { evidence: 'candidate' },
+    { from: 'alias', evidence: undefined },
+    { to: null },
+    { to: ' 绘画 ' },
+    { to: '绘画', allowCollision: true },
+  ]) {
+    assert.throws(() => parseWorkspacePlan({ rules: [{ ...correction, ...invalid }] }), { code: 'invalid' })
+  }
+})
+
 test('listWorkspaces ranks ready registered workspaces first and validatePath rejects missing plans', async t => {
   const dirEmpty = tempDir(t, 'ws-empty-')
   const dirReady = tempDir(t, 'ws-ready-')

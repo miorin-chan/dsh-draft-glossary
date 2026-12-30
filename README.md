@@ -2,7 +2,8 @@
 
 [中文](README.zh.md)
 
-Check terminology locally as you type, paste, or dictate, and apply only the suggestions you choose.
+Check terminology locally as you type, paste, or dictate.
+You choose which draft suggestions to apply.
 
 ## Getting started
 
@@ -44,5 +45,13 @@ Enabled folders merge into every surface with the current session's workspace ta
   and its `selected` vocabulary (up to 8 words, including `allowCollision: true` entries)
   and up to 2 `pinned` examples are activated for **Dictation refinement** when enabled there.
 - Updating `plan.json` on disk hot-reloads on the next check without restarting.
+
+## Correcting dictation automatically
+
+To correct a recurring speech recognition error, mark a user-confirmed rule in the current enabled workspace.
+For example, add `{"from":"发板","to":"发版","evidence":"user","dictation":true}` to `rules`.
+A compatible dictation plugin can apply it locally to new speech input.
+Typed and pasted text still gets suggestions only.
+Omit `dictation` or set it to `false` to turn off automatic correction.
 
 [Integration and limits](docs/INTEGRATION.md) · [Documentation index](docs/README.md)

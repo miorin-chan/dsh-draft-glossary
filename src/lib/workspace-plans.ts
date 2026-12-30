@@ -38,6 +38,7 @@ export function normalizeWorkspacePath(raw: unknown): string {
 
 export interface ParsedWorkspacePlan {
   rules: Rule[]
+  dictationKeys: ReadonlySet<string>
   selected: string[]
   examples: Example[]
 }
@@ -45,16 +46,23 @@ export interface ParsedWorkspacePlan {
 export function parseWorkspacePlan(raw: unknown): ParsedWorkspacePlan {
   if (!isRecord(raw) || !Array.isArray(raw.rules)) fail('invalid')
   const collected: { from: string; to: string | null }[] = []
+  const dictationKeys = new Set<string>()
   const declaredTargets = new Set<string>()
   for (const entry of raw.rules) {
     if (!isRecord(entry) || typeof entry.from !== 'string') fail('invalid')
+    if (entry.dictation !== undefined && typeof entry.dictation !== 'boolean') fail('invalid')
     const from = entry.from.trim()
     if (entry.to === null) {
+      if (entry.dictation) fail('invalid')
       collected.push({ from, to: null })
       continue
     }
     if (typeof entry.to !== 'string') fail('invalid')
     const to = entry.to.trim()
+    if (entry.dictation) {
+      if (from === to || entry.evidence !== 'user') fail('invalid')
+      dictationKeys.add(termKey(from))
+    }
     declaredTargets.add(to)
     // Skip auto-casing rules for polysemous brand words, while keeping them valid as `selected` vocabulary targets.
     if (from === to && entry.allowCollision === true) continue
@@ -91,10 +99,10 @@ export function parseWorkspacePlan(raw: unknown): ParsedWorkspacePlan {
     deduped.push(item.pinned === true ? { text, pinned: true } : { text })
   }
   const examples = validateExamples(deduped)
-  return { rules, selected, examples }
+  return { rules, dictationKeys, selected, examples }
 }
 
-type CacheEntry = ParsedWorkspacePlan & { mtimeMs: number; size: number; stamp: string }
+type CacheEntry = { mtimeMs: number; size: number; plan: LoadedWorkspacePlan }
 
 export type LoadedWorkspacePlan =
   | (ParsedWorkspacePlan & { ready: true; stamp: string })
@@ -119,13 +127,14 @@ export function createWorkspacePlanCache() {
     }
     const hit = cache.get(dir)
     if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
-      return { ready: true, stamp: hit.stamp, rules: hit.rules, selected: hit.selected, examples: hit.examples }
+      return hit.plan
     }
     try {
       const parsed = parseWorkspacePlan(JSON.parse(readFileSync(file, 'utf8')))
       const stamp = `${Math.trunc(stat.mtimeMs)}:${stat.size}`
-      cache.set(dir, { mtimeMs: stat.mtimeMs, size: stat.size, stamp, ...parsed })
-      return { ready: true, stamp, ...parsed }
+      const plan: LoadedWorkspacePlan = { ready: true, stamp, ...parsed }
+      cache.set(dir, { mtimeMs: stat.mtimeMs, size: stat.size, plan })
+      return plan
     } catch {
       cache.delete(dir)
       return empty

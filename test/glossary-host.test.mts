@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import type { GlossaryRequest, GlossaryViews } from '@miorin/text-morphisms/glossary'
-import { glossaryRoute, openGlossary, registerGlossary, type ResolvedGlossary } from '../lib/glossary-host.js'
+import {
+  glossaryRoute, openGlossary, registerGlossary, type GlossaryRequest, type GlossaryViews, type ResolvedGlossary,
+} from '../lib/glossary-host.js'
 
 function tempDir(t: TestContext, prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -200,6 +201,47 @@ test('enabled paths apply globally, current workspace overrides and enables sele
   assert.deepEqual(onlyB.examples!.pinned, [])
 })
 
+test('dictation returns each authorized workspace hit after full glossary matching', async t => {
+  const dirA = tempDir(t, 'dictation-a-')
+  const dirB = tempDir(t, 'dictation-b-')
+  const authorized = { evidence: 'user', dictation: true }
+  writePlan(dirA, { rules: [
+    { from: '绘画', to: '会话', ...authorized },
+    { from: '绘画课', to: null },
+    { from: '发板', to: '发版', evidence: 'user' },
+    { from: '环甲', to: '环乙', ...authorized },
+    { from: 'IP地址', to: '地址', ...authorized },
+  ] })
+  writePlan(dirB, { rules: [
+    { from: '发板', to: '发版', ...authorized },
+    { from: '绘画软件', to: '画图软件' },
+    { from: '环乙', to: '环甲', ...authorized },
+  ] })
+  const ctx = makeFixture(t, [
+    { id: 'a', title: 'A', path: dirA, sessionIds: ['s-a'] },
+    { id: 'b', title: 'B', path: dirB, sessionIds: ['s-b'] },
+  ])
+  let paths = [dirA, dirB]
+  const store = openGlossary(ctx, { paths: { get: () => paths } })
+  t.after(() => store.close())
+  const req = { sessionId: 's-a', acronyms: false, references: false }
+  assert.deepEqual(await store.resolve(req, t.signal), {})
+  const views = await store.resolve({ ...req, dictation: true }, t.signal)
+  assert.deepEqual(Object.keys(views), ['dictation'])
+  assert.deepEqual(views.dictation!('🎨绘画、绘画。绘画课，绘画软件，发板，环甲，IP 地址，`绘画`，github'), [
+    { start: 2, end: 4, from: '绘画', to: '会话' },
+    { start: 5, end: 7, from: '绘画', to: '会话' },
+  ])
+  const other = await store.resolve({ ...req, sessionId: 's-b', dictation: true, references: true }, t.signal)
+  assert.deepEqual(other.dictation!('绘画、发板'), [{ start: 3, end: 5, from: '发板', to: '发版' }])
+  assert.deepEqual(other.references!.match('绘画'), [{ from: '绘画', to: '会话', source: 'global' }])
+  const global = await store.resolve({ ...req, sessionId: '', dictation: true }, t.signal)
+  assert.deepEqual(global.dictation!('绘画、发板'), [])
+  paths = [dirB]
+  const removed = await store.resolve({ ...req, dictation: true }, t.signal)
+  assert.deepEqual(removed.dictation!('绘画、发板'), [])
+})
+
 test('session membership checks reject unknown sessions and mismatched workspaces, and route handles HTTP codes', async t => {
   const dirA = tempDir(t, 'route-a-')
   writePlan(dirA, { rules: [{ from: 'DSH', to: 'DSH' }], examples: [] })
@@ -227,7 +269,10 @@ test('session membership checks reject unknown sessions and mismatched workspace
 
 test('registerGlossary exposes miorin/glossary/resolve only while active and disables auto settings form', async t => {
   const dirA = tempDir(t, 'reg-a-')
-  writePlan(dirA, { rules: [{ from: 'DSH', to: 'DSH' }], examples: [] })
+  writePlan(dirA, { rules: [
+    { from: 'DSH', to: 'DSH' },
+    { from: '发板', to: '发版', evidence: 'user', dictation: true },
+  ] })
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   let autoConfigured: unknown
@@ -240,7 +285,7 @@ test('registerGlossary exposes miorin/glossary/resolve only while active and dis
   const mounted = await ctx.plugin({ apply: registerGlossary }, { baseEnabled: true, paths: [dirA] })
   assert.deepEqual(autoConfigured, { auto: false })
 
-  const req: GlossaryRequest = { sessionId: '', acronyms: true, references: false }
+  const req: GlossaryRequest = { sessionId: 's-a', acronyms: true, references: false, dictation: true }
   await assert.rejects(ctx.serial('miorin/glossary/resolve', req, t.signal), { code: 'unavailable' })
 
   ctx.provide('workspaceRegistry', {
@@ -253,6 +298,7 @@ test('registerGlossary exposes miorin/glossary/resolve only while active and dis
 
   const views = await ctx.serial('miorin/glossary/resolve', req, t.signal) as GlossaryViews | undefined
   assert.ok(views?.acronyms?.entries.some(e => e.term === 'DSH'))
+  assert.deepEqual(views.dictation?.('发板'), [{ start: 0, end: 2, from: '发板', to: '发版' }])
 
   await mounted.dispose()
   assert.equal(await ctx.serial('miorin/glossary/resolve', req, t.signal), undefined)

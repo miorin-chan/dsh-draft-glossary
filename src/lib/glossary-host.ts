@@ -8,7 +8,8 @@ import { jsonResponse, registerFetchRoute } from '@miorin/dsh-http-bridge/host'
 import { disableAutoSettingsForm, readVolatile, type VolatileLike } from '@miorin/dsh-plugin-knobs-ui/host'
 import {
   compileTerms, exampleKey, exampleReferences, mergeTerms, personalReferences, termKey,
-  type Example, type GlossaryRequest, type GlossaryViews, type VocabularyItem,
+  type CompiledTerms, type Example, type GlossaryRequest as BaseRequest, type GlossaryViews as BaseViews,
+  type TermMatch, type VocabularyItem,
 } from '@miorin/text-morphisms/glossary'
 import { acronymView } from './acronyms.js'
 import {
@@ -19,6 +20,10 @@ import { bundledGlossary, prepareSource } from './glossary-source.js'
 import { createWorkspacePlanCache, normalizeWorkspacePath } from './workspace-plans.js'
 
 export type { GlossaryVersion, ResolvedGlossary }
+
+type DictationMatch = Pick<TermMatch, 'start' | 'end' | 'from' | 'to'>
+export type GlossaryRequest = BaseRequest & { dictation?: boolean }
+export type GlossaryViews = BaseViews & { readonly dictation?: (text: string) => readonly DictationMatch[] }
 
 export interface GlossaryHostConfig {
   readonly baseEnabled?: VolatileLike<boolean> | boolean
@@ -86,6 +91,14 @@ async function workspaceFor(ctx: Membership, value: unknown) {
   }
   if (entries.length > 1) fail('unavailable')
   return entries[0]?.id ?? null
+}
+
+function dictationView(index: CompiledTerms, keys?: ReadonlySet<string>) {
+  if (!keys?.size) return () => []
+  // Scan all layers first so masks, cycles and longer phrases still reserve their spans.
+  return (text: string) => index.scan(text).matches
+    .filter(hit => hit.source === 'workspace' && keys.has(termKey(hit.from)))
+    .map(({ start, end, from, to }) => ({ start, end, from, to }))
 }
 
 export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): OpenGlossary {
@@ -164,7 +177,8 @@ export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): Open
     return { workspaceId, ...read(workspaceId) }
   }
 
-  async function resolve({ sessionId, workspaceId, acronyms, references, examples }: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
+  async function resolve(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
+    const { sessionId, workspaceId, acronyms, references, examples, dictation } = request
     signal.throwIfAborted()
     const isStandaloneGlobal = sessionId === '' && workspaceId === undefined
     const id = isStandaloneGlobal ? null : workspaceId
@@ -187,7 +201,7 @@ export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): Open
     }
 
     const views: GlossaryViews = exampleView ? { examples: exampleView } : {}
-    if (!acronyms && !references) return Object.freeze(views)
+    if (!acronyms && !references && dictation !== true) return Object.freeze(views)
     const index = compileTerms(rules)
     const vocabulary: VocabularyItem[] = currentPlan?.ready
       ? currentPlan.selected
@@ -199,6 +213,7 @@ export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): Open
       ...views,
       ...(acronyms && { acronyms: acronymView(rules, baseEnabled, index.cycles, text => index.scan(text).ranges) }),
       ...(references && { references: personalReferences(index, vocabulary) }),
+      ...(dictation === true && { dictation: dictationView(index, currentPlan?.ready ? currentPlan.dictationKeys : undefined) }),
     })
   }
 

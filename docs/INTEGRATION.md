@@ -71,7 +71,12 @@ Host 提供生效规则、版本与 `baseEnabled`。客户端按版本编译一�
 请求体只含作用域和所需视图。正文留在调用方，取消信号作为第二个参数传递。
 
 ```ts
-import type { GlossaryRequest, GlossaryViews } from '@miorin/text-morphisms/glossary'
+import type { GlossaryRequest as BaseRequest, GlossaryViews as BaseViews } from '@miorin/text-morphisms/glossary'
+
+type GlossaryRequest = BaseRequest & { dictation?: boolean }
+type GlossaryViews = BaseViews & {
+  readonly dictation?: (text: string) => readonly { start: number; end: number; from: string; to: string }[]
+}
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
@@ -81,9 +86,15 @@ declare module '@deepseek-ai/cordis' {
 
 const views = await ctx.serial('miorin/glossary/resolve', {
   sessionId, workspaceId, acronyms: mergeEnabled, references: personalTermsEnabled, examples: useExamples,
+  dictation: isSpeechInput,
 }, signal)
 ```
 
+- `dictation` 只在实际听写时请求。`dictation(text)` 在本地扫描新识别的文字，按原文顺序返回每一处授权命中。
+  `start`、`end` 是原文 UTF-16 左闭右开坐标，`from` 是对应原文，`to` 是替换内容。
+  完整合并索引先处理长短语、屏蔽和循环，再按当前工作区明确标注的输入键筛选。
+  推断的分写形式不继承授权。当前工作区未启用或无授权规则时返回空数组。
+  该视图不向模型发送文字或规则，也不授予外发权限。
 - `acronyms` 包含生效缩写、停用掩码和 `protectedRanges(text)`。
   基础库开启时使用公共缩写、基础术语投影及已启用目录规则，关闭时仅用已启用目录规则。
   按 `global`、`workspace` 的顺序交给 `@miorin/cs-ai-acronyms` 合并。
@@ -116,6 +127,10 @@ Host 仅导出两个 `.volatile()` 配置字段：
 
 - `from === to && allowCollision === true` 的条目跳过自动大小写规则，但仍可作为 `selected` 目标。
 - `from !== to` 且去除空白后为 1–3 字纯汉字的别名必须带 `evidence: 'user' | 'candidate'`。
+- `dictation` 可省略或设为 `false`。
+  设为 `true` 时必须有 `evidence: 'user'`、非空有效目标，且去除首尾空白后 `from !== to`。
+  非布尔值或不符合条件的标注会使计划校验失败。
+  授权标记单独保存在 Host，普通校对规则保持原有格式。
 - `selected` 至多 8 个，须在 `rules` 中声明过目标写法且不被同键其他规则覆盖。
 - `examples` 按规范化键去重，保留 `pinned: true`（最多 2 条）并经 `validateExamples` 校验。
 
