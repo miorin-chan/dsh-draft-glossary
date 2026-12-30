@@ -286,7 +286,7 @@ export function glossaryRoute(store: GlossaryStore) {
   }
 }
 
-export function registerGlossary(ctx: Context, config: GlossaryHostConfig = {}) {
+export function registerGlossary(ctx: Pick<Context, 'fiber' | 'inject' | 'on'>, config: GlossaryHostConfig = {}) {
   disableAutoSettingsForm(ctx, 'dsh-draft-glossary: settings')
   // Only an absent provider yields undefined. Cordis serial also skips null and false.
   let activeStore: OpenGlossary | undefined
@@ -295,14 +295,14 @@ export function registerGlossary(ctx: Context, config: GlossaryHostConfig = {}) 
     if (!activeStore) fail('unavailable')
     return activeStore.resolve(request, signal)
   })
-  ctx.inject(['workspaceRegistry', 'sessionPersistence'], function glossary(scope) {
+  ctx.inject(['workspaceRegistry', 'sessionPersistence'], function glossary(scope: Membership & Pick<Context, 'effect' | 'inject'>) {
     const store = openGlossary(scope, config)
     activeStore = store
     scope.effect(() => async () => {
       if (activeStore === store) activeStore = undefined
       await store.close()
     }, 'dsh-draft-glossary: store')
-    scope.inject(['connection'], child => {
+    scope.inject(['connection'], (child: Pick<Context, 'connection' | 'effect'>) => {
       const route = glossaryRoute(store)
       registerFetchRoute(child, {
         path: route.path,
