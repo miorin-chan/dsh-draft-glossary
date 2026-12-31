@@ -1,34 +1,28 @@
-import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { SessionHeader } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-settings'
-import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { jsonResponse, registerFetchRoute } from '@miorin/dsh-http-bridge/host'
-import { disableAutoSettingsForm, readVolatile, type VolatileLike } from '@miorin/dsh-plugin-knobs-ui/host'
+import { disableAutoSettingsForm } from '@miorin/dsh-plugin-knobs-ui/host'
 import {
-  compileTerms, exampleKey, exampleReferences, mergeTerms, personalReferences, termKey,
-  type CompiledTerms, type Example, type GlossaryRequest as BaseRequest, type GlossaryViews as BaseViews,
+  compileTerms, exampleReferences, personalReferences, termKey,
+  type CompiledTerms, type GlossaryRequest as BaseRequest, type GlossaryViews as BaseViews,
   type TermMatch, type VocabularyItem,
 } from '@miorin/text-morphisms/glossary'
 import { acronymView } from './acronyms.js'
-import {
-  VOCABULARY_LIMIT, WORKSPACE_PATH_LIMIT, validId,
-  type DiscoveredWorkspaceItem, type GlossaryVersion, type ResolvedGlossary, type WorkspaceDiscoveryView,
-} from './glossary.js'
+import { currentSettings, fail, type GlossaryHostConfig } from './authorizations.js'
+import { validId, type GlossaryVersion, type ResolvedGlossary } from './glossary.js'
 import { bundledGlossary, prepareSource } from './glossary-source.js'
-import { createWorkspacePlanCache, normalizeWorkspacePath } from './workspace-plans.js'
+import { createSources } from './glossary-sources.js'
+import { record, type DirectoryInfo, type ScopePreview, type WorkspaceDiscoveryView } from './sharing.js'
+import { watchSharing } from './sharing-lifecycle.js'
 
+export type { GlossaryHostConfig } from './authorizations.js'
 export type { GlossaryVersion, ResolvedGlossary }
 
 type DictationMatch = Pick<TermMatch, 'start' | 'end' | 'from' | 'to'>
 export type GlossaryRequest = BaseRequest & { dictation?: boolean }
 export type GlossaryViews = BaseViews & { readonly dictation?: (text: string) => readonly DictationMatch[] }
-
-export interface GlossaryHostConfig {
-  readonly baseEnabled?: VolatileLike<boolean> | boolean
-  readonly paths?: VolatileLike<readonly string[]> | readonly string[]
-}
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
@@ -37,7 +31,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 type Membership = Pick<Context, 'workspaceRegistry' | 'sessionPersistence'>
-type GlossaryResult = ResolvedGlossary | GlossaryVersion | WorkspaceDiscoveryView | { path: string }
+type GlossaryResult = ResolvedGlossary | GlossaryVersion | WorkspaceDiscoveryView | DirectoryInfo | ScopePreview
 interface GlossaryStore {
   run(input: unknown, signal?: AbortSignal): Promise<GlossaryResult>
 }
@@ -45,36 +39,6 @@ interface GlossaryStore {
 interface OpenGlossary extends GlossaryStore {
   resolve(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews>
   close(): Promise<void>
-}
-
-function fail(code: 'invalid' | 'changed' | 'unavailable' | 'limit' | 'missingPlan'): never {
-  throw Object.assign(new Error(code), { code })
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function readConfig(config?: GlossaryHostConfig): { baseEnabled: boolean; paths: string[] } {
-  const baseEnabled = Boolean(readVolatile(config?.baseEnabled, true))
-  const rawPaths = readVolatile<readonly string[]>(config?.paths, [])
-  const paths: string[] = []
-  const seen = new Set<string>()
-  if (Array.isArray(rawPaths)) {
-    for (const raw of rawPaths) {
-      let normalized: string
-      try {
-        normalized = normalizeWorkspacePath(raw)
-      } catch {
-        continue
-      }
-      if (seen.has(normalized)) continue
-      seen.add(normalized)
-      paths.push(normalized)
-      if (paths.length >= WORKSPACE_PATH_LIMIT) break
-    }
-  }
-  return { baseEnabled, paths }
 }
 
 // Host membership is authoritative even if the active window or path changes.
@@ -101,70 +65,32 @@ function dictationView(index: CompiledTerms, keys?: ReadonlySet<string>) {
     .map(({ start, end, from, to }) => ({ start, end, from, to }))
 }
 
-export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): OpenGlossary {
+export function openGlossary(ctx: Membership, config: GlossaryHostConfig = {}): OpenGlossary {
   const base = prepareSource(bundledGlossary())
-  const planCache = createWorkspacePlanCache()
+  const sources = createSources(ctx.workspaceRegistry)
   const lifetime = new AbortController()
 
-  function workspaceDir(workspaceId: string | null): string | null {
-    if (workspaceId === null) return null
-    const ws = ctx.workspaceRegistry.get(workspaceId as WorkspaceId)
-    if (!ws) return null
-    try {
-      return normalizeWorkspacePath(ctx.workspaceRegistry.environments.mainDirectory(ws.defaultEnvironmentId))
-    } catch {
-      return null
-    }
-  }
-
-  function listWorkspaces(): WorkspaceDiscoveryView {
-    const { paths } = readConfig(config)
-    const registered: { title: string; path: string }[] = []
-    const registeredByPath = new Map<string, string>()
-    for (const { title, defaultEnvironmentId } of ctx.workspaceRegistry.list()) {
-      let path: string
-      try {
-        path = normalizeWorkspacePath(ctx.workspaceRegistry.environments.mainDirectory(defaultEnvironmentId))
-      } catch {
-        continue
-      }
-      if (registeredByPath.has(path)) continue
-      const label = title.trim() || basename(path) || path
-      registeredByPath.set(path, label)
-      registered.push({ title: label, path })
-    }
-    const addedSet = new Set(paths)
-    planCache.prune(new Set([...paths, ...registered.map(item => item.path)]))
-
-    const describe = (path: string, title: string): DiscoveredWorkspaceItem => {
-      const loaded = planCache.read(path)
-      return { title, path, ready: loaded.ready, ruleCount: loaded.rules.length, exampleCount: loaded.examples.length }
-    }
-    const added = paths.map(path => describe(path, registeredByPath.get(path) ?? (basename(path) || path)))
-    const recommended = registered
-      .filter(item => !addedSet.has(item.path))
-      .map(item => describe(item.path, item.title))
-      .sort((a, b) => Number(b.ready) - Number(a.ready))
-    return { base: base.info, added, recommended }
-  }
-
   function read(workspaceId: string | null) {
-    if (workspaceId !== null && (!validId(workspaceId) || !ctx.workspaceRegistry.get(workspaceId as WorkspaceId))) {
-      fail('changed')
-    }
-    const { baseEnabled, paths } = readConfig(config)
-    const currentDir = workspaceDir(workspaceId)
-    const activeCurrentDir = currentDir !== null && paths.includes(currentDir) ? currentDir : null
-    const otherDirs = paths.filter(path => path !== activeCurrentDir)
-    const stamps = paths.map(path => [path, planCache.read(path).stamp] as const)
-    const currentPlan = activeCurrentDir ? planCache.read(activeCurrentDir) : undefined
-    const otherPlans = otherDirs.map(path => planCache.read(path)).filter(entry => entry.ready)
-    const defaults = baseEnabled ? base.rules : []
-    const otherRules = otherPlans.flatMap(entry => entry.rules)
-    const currentRules = currentPlan?.ready ? currentPlan.rules : []
-    const rules = mergeTerms(defaults, otherRules, currentRules)
+    const { baseEnabled, sharing } = currentSettings(ctx.workspaceRegistry, config)
+    const state = sources.resolve(sharing, workspaceId, baseEnabled ? base.rules : [])
+    const stamps = state.sources.map(({ path, scope, legacy, plan }) => [path, scope, legacy, plan.stamp])
     const version = JSON.stringify([workspaceId, baseEnabled ? base.info.name : '', stamps])
-    return { version, baseEnabled, rules, currentPlan, otherPlans }
+    return { ...state, baseEnabled, version }
+  }
+
+  function preview(workspaceId: string | null): ScopePreview {
+    const state = read(workspaceId)
+    const pinnedCount = state.workspaceExamples.filter(item => item.pinned).length
+    return {
+      baseEnabled: state.baseEnabled,
+      sources: state.sources.map(({ path, scope, plan }) => ({
+        path, scope, status: plan.ready ? 'ready' : plan.stamp,
+      })),
+      conflicts: state.conflicts,
+      selectedCount: state.selected.length, pinnedCount,
+      dynamicCount: state.globalExamples.length + state.workspaceExamples.length - pinnedCount,
+      dictationCount: state.dictationKeys.size,
+    }
   }
 
   async function resolveScope(sessionId: unknown, id: unknown, signal: AbortSignal) {
@@ -180,40 +106,18 @@ export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): Open
   async function resolve(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
     const { sessionId, workspaceId, acronyms, references, examples, dictation } = request
     signal.throwIfAborted()
-    const isStandaloneGlobal = sessionId === '' && workspaceId === undefined
-    const id = isStandaloneGlobal ? null : workspaceId
-    const { baseEnabled, rules, currentPlan, otherPlans } = await resolveScope(sessionId, id, signal)
-
-    let exampleView: ReturnType<typeof exampleReferences> | undefined
-    if (examples === true) {
-      const seen = new Set<string>()
-      const otherDynamic: Example[] = []
-      for (const plan of otherPlans) {
-        for (const item of plan.examples) {
-          const key = exampleKey(item.text)
-          if (seen.has(key)) continue
-          seen.add(key)
-          otherDynamic.push({ text: item.text })
-        }
-      }
-      const currentExamples = currentPlan?.ready ? currentPlan.examples : []
-      exampleView = exampleReferences(otherDynamic, currentExamples, [])
-    }
-
-    const views: GlossaryViews = exampleView ? { examples: exampleView } : {}
+    const state = await resolveScope(sessionId, workspaceId, signal)
+    const { baseEnabled, rules } = state
+    const views: GlossaryViews = examples
+      ? { examples: exampleReferences(state.globalExamples, state.workspaceExamples, []) } : {}
     if (!acronyms && !references && dictation !== true) return Object.freeze(views)
     const index = compileTerms(rules)
-    const vocabulary: VocabularyItem[] = currentPlan?.ready
-      ? currentPlan.selected
-          .filter(word => !index.cycles.has(termKey(word)))
-          .slice(0, VOCABULARY_LIMIT)
-          .map(text => ({ text, source: 'workspace' as const }))
-      : []
+    const vocabulary: VocabularyItem[] = state.selected.map(text => ({ text, source: 'workspace' }))
     return Object.freeze({
       ...views,
       ...(acronyms && { acronyms: acronymView(rules, baseEnabled, index.cycles, text => index.scan(text).ranges) }),
       ...(references && { references: personalReferences(index, vocabulary) }),
-      ...(dictation === true && { dictation: dictationView(index, currentPlan?.ready ? currentPlan.dictationKeys : undefined) }),
+      ...(dictation === true && { dictation: dictationView(index, state.dictationKeys) }),
     })
   }
 
@@ -222,11 +126,16 @@ export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): Open
     lifetime.signal.throwIfAborted()
     if (!record(input)) fail('invalid')
     const { action, workspaceId: id, sessionId, version } = input
-    if (action === 'listWorkspaces') return listWorkspaces()
-    if (action === 'validatePath') {
-      const path = normalizeWorkspacePath(input.path)
-      if (!planCache.read(path).ready) fail('missingPlan')
-      return { path }
+    if (action === 'listWorkspaces' || action === 'prepareSharing') {
+      const { baseEnabled, sharing } = currentSettings(ctx.workspaceRegistry, config)
+      if (action === 'prepareSharing' && input.sharing === undefined) fail('invalid')
+      const draft = action === 'prepareSharing' ? input.sharing : undefined
+      return sources.discover(base.info, baseEnabled ? base.rules : [], sharing, draft)
+    }
+    if (action === 'inspectDirectory') return sources.inspect(input.path)
+    if (action === 'previewScope') {
+      if (id !== null && !validId(id)) fail('invalid')
+      return preview(id)
     }
     if (action === 'resolve' || action === 'check') {
       const state = await resolveScope(sessionId, id, signal)
@@ -254,7 +163,7 @@ export function openGlossary(ctx: Membership, config?: GlossaryHostConfig): Open
 }
 
 const statuses = {
-  invalid: 400, limit: 400, missingPlan: 400, changed: 409, unavailable: 503,
+  invalid: 400, limit: 400, duplicate: 400, missingPlan: 400, unreadable: 400, changed: 409, unavailable: 503,
 }
 function errorCode(error: unknown): keyof typeof statuses {
   if (error instanceof SyntaxError) return 'invalid'
@@ -295,7 +204,8 @@ export function registerGlossary(ctx: Pick<Context, 'fiber' | 'inject' | 'on'>, 
     if (!activeStore) fail('unavailable')
     return activeStore.resolve(request, signal)
   })
-  ctx.inject(['workspaceRegistry', 'sessionPersistence'], function glossary(scope: Membership & Pick<Context, 'effect' | 'inject'>) {
+  ctx.inject(['workspaceRegistry', 'sessionPersistence'], scope => {
+    watchSharing(scope)
     const store = openGlossary(scope, config)
     activeStore = store
     scope.effect(() => async () => {

@@ -7,7 +7,7 @@ import { createWorkspacePanel } from '../lib/workspace-panel.js'
 function loadPanel() {
   let ui: typeof import('@deepseek-ai/dsh-client-ui-primitives')
   try { ui = require('@deepseek-ai/dsh-client-ui-primitives') } catch { return null }
-  if (!ui?.Button || !ui.Input || !ui.Switch || !ui.Tag) return null
+  if (!ui?.Button || !ui.Input || !ui.Switch || !ui.Tag || !ui.Menu || !ui.Modal || !ui.IconChevronDownOutlineRegular) return null
   return createWorkspacePanel(ui)
 }
 

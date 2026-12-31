@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { Config } from '../index.js'
 import { openGlossary } from '../lib/glossary-host.js'
-import type { WorkspaceDiscoveryView } from '../lib/glossary.js'
+import type { DirectoryInfo, ScopePreview, Sharing, WorkspaceDiscoveryView } from '../lib/sharing.js'
 import { normalizeWorkspacePath, parseWorkspacePlan } from '../lib/workspace-plans.js'
 
 function tempDir(t: TestContext, prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
@@ -22,7 +23,7 @@ function writePlan(root: string, plan: unknown) {
   return file
 }
 
-function makeHostFixture(t: TestContext, workspaces: { id: string; title: string; path: string }[]) {
+function makeHostFixture(t: TestContext, workspaces: { id: string; title: string; path: string; extra?: string[] }[]) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const spaces = workspaces.map(ws => ({
@@ -34,6 +35,10 @@ function makeHostFixture(t: TestContext, workspaces: { id: string; title: string
     list: () => spaces,
     get: (id: string) => spaces.find(ws => ws.id === id),
     environments: {
+      get(envId: string) {
+        const found = spaces.find(ws => ws.defaultEnvironmentId === envId)
+        return found && { resources: [found.path, ...found.extra ?? []].map(path => ({ kind: 'dir', path })) }
+      },
       mainDirectory(envId: string) {
         const found = spaces.find(ws => ws.defaultEnvironmentId === envId)
         if (!found) throw new Error(`unknown env: ${envId}`)
@@ -115,7 +120,7 @@ test('dictation requires an explicit user correction and keeps authorization out
   }
 })
 
-test('listWorkspaces ranks ready registered workspaces first and validatePath rejects missing plans', async t => {
+test('discovery retains all workspace identities but reads only enabled or explicitly inspected plans', async t => {
   const dirEmpty = tempDir(t, 'ws-empty-')
   const dirReady = tempDir(t, 'ws-ready-')
   const dirExternal = tempDir(t, 'ws-ext-')
@@ -147,16 +152,168 @@ test('listWorkspaces ranks ready registered workspaces first and validatePath re
 
   const view = await store.run({ action: 'listWorkspaces' }) as WorkspaceDiscoveryView
   assert.equal(view.base.count, 845)
-  assert.deepEqual(view.added.map(item => [item.path, item.ready, item.ruleCount, item.exampleCount]), [
-    [dirMissing, false, 0, 0],
-    [dirExternal, true, 1, 1],
+  assert.deepEqual(view.directories.map(item => [item.path, item.status, item.ruleCount, item.exampleCount]), [
+    [dirMissing, 'missing', 0, 0],
+    [dirExternal, 'ready', 1, 1],
+    ['invalid\npath', 'invalid', 0, 0],
   ])
-  assert.deepEqual(view.recommended.map(item => [item.title, item.ready, item.ruleCount, item.exampleCount]), [
-    ['Ready WS', true, 1, 1],
-    ['Empty WS', false, 0, 0],
-  ])
+  assert.deepEqual(view.workspaces.map(ws => [ws.id, ws.paths]), [['empty', [dirEmpty]], ['ready', [dirReady]]])
+  const info = await store.run({ action: 'inspectDirectory', path: `${dirReady}/.dsh` }) as DirectoryInfo
+  assert.equal(info.path, dirReady)
+  assert.equal(info.selectedCount, 2)
+  assert.equal(info.pinnedCount, 1)
+  const status = async (path: string) => (await store.run({ action: 'inspectDirectory', path }) as DirectoryInfo).status
+  assert.equal(await status(dirNoPlan), 'missing')
+  writePlan(dirNoPlan, { rules: [{}] })
+  assert.equal(await status(dirNoPlan), 'invalid')
+  await assert.rejects(store.run({ action: 'prepareSharing', sharing: { ...view.sharing, external: [dirNoPlan] } }), { code: 'invalid' })
+  writePlan(dirNoPlan, { rules: [] })
+  assert.equal(await status(dirNoPlan), 'ready')
+  await assert.rejects(store.run({ action: 'inspectDirectory', path: '/' }), { code: 'invalid' })
+})
 
-  assert.deepEqual(await store.run({ action: 'validatePath', path: `${dirReady}/.dsh` }), { path: dirReady })
-  await assert.rejects(store.run({ action: 'validatePath', path: dirNoPlan }), { code: 'missingPlan' })
-  await assert.rejects(store.run({ action: 'validatePath', path: '/' }), { code: 'invalid' })
+test('scope follows IDs across shared and reordered roots, filters before merging, and rechecks stale drafts', async t => {
+  const project = tempDir(t, 'project-')
+  const secondary = tempDir(t, 'secondary-')
+  const external = tempDir(t, 'external-')
+  const unbound = tempDir(t, 'old-')
+  writePlan(project, { rules: [
+    { from: 'Alias', to: 'Local' }, { from: 'Local', to: 'Local' },
+  ], selected: ['Local'] })
+  writePlan(secondary, { rules: [
+    { from: '绘画', to: '会话', evidence: 'user', dictation: true },
+    { from: 'Sideby', to: 'Sideby' }, { from: 'Muted', to: null },
+  ], selected: ['Sideby'], examples: [{ text: '检查工作区术语表。', pinned: true }] })
+  writePlan(external, { rules: [{ from: 'Muted', to: 'Visible' }, { from: 'Alias', to: 'Global' }] })
+  writePlan(unbound, { rules: [{ from: 'Old', to: 'Obsolete' }] })
+  const extra = [secondary]
+  const ctx = makeHostFixture(t, [
+    { id: 'a', title: 'Project', path: project, extra },
+    { id: 'b', title: 'Project', path: project },
+  ])
+  const sharing: Sharing = { version: 1, pending: [], isolated: [], external: [external], grants: [
+    { workspaceId: 'a', path: project, scope: 'local' },
+    { workspaceId: 'a', path: secondary, scope: 'shared' },
+  ] }
+  const store = openGlossary(ctx, { baseEnabled: false, paths: [unbound], sharing })
+  t.after(() => store.close())
+  const scope = (workspaceId: string | null) => store.run({ action: 'previewScope', workspaceId }) as Promise<ScopePreview>
+  const glossary = (id: string) => store.resolve({ sessionId: `session-${id}`, acronyms: false, references: true, examples: true, dictation: true }, t.signal)
+  const local = await glossary('a')
+  assert.deepEqual(local.references!.vocabulary.map(v => v.text), ['Local', 'Sideby'])
+  assert.deepEqual(local.examples!.pinned, ['检查工作区术语表。'])
+  assert.equal(local.dictation!('绘画').length, 1)
+  assert.deepEqual(local.references!.match('Alias Muted Old').map(rule => rule.to), ['Local'])
+  const other = await glossary('b')
+  assert.deepEqual(other.references!.match('Alias Muted Old').map(rule => rule.to), ['Global', 'Visible'])
+  assert.deepEqual(other.dictation!('绘画'), [])
+  assert.deepEqual(other.references!.vocabulary, [])
+  assert.deepEqual(other.examples!.pinned, [])
+  assert.deepEqual(other.examples!.search('检查工作区术语表。'), ['检查工作区术语表。'])
+  assert.deepEqual((await scope(null)).sources.map(source => source.path), [secondary, external])
+  const original = await store.run({ action: 'resolve', sessionId: 'session-b' }) as {version: string}
+  sharing.isolated.push('b', 'a')
+  await assert.rejects(store.run({ action: 'check', workspaceId: 'b', sessionId: 'session-b', version: original.version }), { code: 'changed' })
+  assert.deepEqual((await scope('b')).sources, [])
+  assert.deepEqual((await scope('a')).sources.map(s => s.path), [project, secondary])
+  assert.deepEqual((await scope(null)).sources.map(s => s.path), [secondary, external])
+  sharing.grants.push({ workspaceId: 'b', path: project, scope: 'shared' })
+  assert.equal((await scope('b')).sources.length, 1)
+  assert.equal((await scope('a')).sources.length, 2)
+  extra.splice(0, 1)
+  assert.deepEqual((await scope(null)).sources.map(s => s.path), [project, external])
+  await assert.rejects(store.run({ action: 'prepareSharing', sharing }), { code: 'changed' })
+  for (const workspaceId of [undefined, 0, 'unknown']) {
+    await assert.rejects(store.run({ action: 'previewScope', workspaceId }), { code: workspaceId === 'unknown' ? 'changed' : 'invalid' })
+  }
+})
+
+test('legacy aliases migrate together and never silently authorize a workspace sharing the same path', async t => {
+  const dir = tempDir(t, 'owner-')
+  const alias = join(tempDir(t, 'link-'), 'glossary')
+  symlinkSync(dir, alias, 'junction')
+  writePlan(dir, { rules: [{ from: 'DSH', to: 'DSH' }], selected: ['DSH'] })
+  const ctx = makeHostFixture(t, [
+    { id: 'one', title: 'One', path: dir }, { id: 'two', title: 'Two', path: dir },
+  ])
+  const paths = [alias]
+  let saved: Sharing | undefined
+  const store = openGlossary(ctx, { paths, sharing: { get: () => saved } })
+  t.after(() => store.close())
+  const view = () => store.run({ action: 'listWorkspaces' }) as Promise<WorkspaceDiscoveryView>
+  const preview = (workspaceId: string | null) => store.run({ action: 'previewScope', workspaceId }) as Promise<ScopePreview>
+  const prepare = (sharing: unknown) => store.run({ action: 'prepareSharing', sharing }) as Promise<WorkspaceDiscoveryView>
+  assert.equal((await preview('one')).selectedCount, 0)
+  paths.push(dir)
+  const legacy = await view()
+  assert.equal(legacy.workspaces.length, 2)
+  assert.deepEqual(legacy.directories[0].aliases, [alias, dir])
+  assert.equal((await preview('two')).selectedCount, 1)
+  const grant = { workspaceId: 'one', path: dir, scope: 'shared' } as const
+  const next: Sharing = { ...legacy.sharing, grants: [grant], pending: [] }
+  await assert.rejects(prepare({ ...next, pending: [alias] }), { code: 'duplicate' })
+  await assert.rejects(prepare({ ...next, pending: ['/another'] }), { code: 'invalid' })
+  await assert.rejects(prepare({ ...next, grants: [grant, grant] }), { code: 'duplicate' })
+  await assert.rejects(prepare({ ...next, grants: [{ ...grant, scope: 'other' }] }), { code: 'invalid' })
+  await assert.rejects(prepare({ ...next, isolated: ['unknown'] }), { code: 'changed' })
+  await assert.rejects(prepare({ ...next, external: [join(dir, 'unavailable')] }), { code: 'missingPlan' })
+  const proposed = await prepare(next)
+  assert.deepEqual((await view()).sharing, legacy.sharing)
+  saved = proposed.sharing
+  assert.equal((await preview('one')).selectedCount, 1)
+  assert.equal((await preview('two')).selectedCount, 0)
+  assert.equal((await preview(null)).sources.length, 1)
+  saved = { ...next, grants: [grant, { ...grant, workspaceId: 'two' }] }
+  assert.equal((await preview(null)).sources.length, 1)
+  assert.equal((await preview('two')).selectedCount, 1)
+  saved = { ...next, grants: saved.grants.slice(1) }
+  assert.equal((await preview(null)).sources.length, 1)
+  assert.equal((await preview('one')).selectedCount, 0)
+  saved = { ...next, grants: [] }
+  assert.deepEqual((await view()).directories, [])
+  assert.deepEqual((await preview(null)).sources, [])
+})
+
+test('a saved folder pauses when offline or redirected and resumes only at its original location', async t => {
+  const root = tempDir(t, 'redirect-')
+  const path = join(root, 'saved')
+  const offline = join(root, 'offline')
+  const other = join(root, 'other')
+  writePlan(path, { rules: [{ from: 'Original', to: 'Original' }] })
+  writePlan(other, { rules: [{ from: 'Redirect', to: 'Redirect' }] })
+  const ctx = makeHostFixture(t, [{ id: 'a', title: 'A', path }])
+  const sharing: Sharing = { version: 1, pending: [], isolated: [], external: [],
+    grants: [{ workspaceId: 'a', path, scope: 'shared' }] }
+  const store = openGlossary(ctx, { baseEnabled: false, sharing })
+  t.after(() => store.close())
+  const state = async () => (await store.run({ action: 'previewScope', workspaceId: null }) as ScopePreview).sources[0].status
+  assert.equal(await state(), 'ready')
+  renameSync(path, offline)
+  assert.equal(await state(), 'missing')
+  symlinkSync(other, path, 'junction')
+  assert.equal(await state(), 'changed')
+  const global = await store.resolve({ sessionId: '', acronyms: false, references: true }, t.signal)
+  assert.deepEqual(global.references!.match('Original Redirect'), [])
+  unlinkSync(path)
+  renameSync(offline, path)
+  assert.equal(await state(), 'ready')
+})
+
+test('the shipped schema distinguishes unmigrated paths from empty and invalid versioned settings', async t => {
+  const dir = tempDir(t, 'inherited-')
+  writePlan(dir, { rules: [{ from: 'Older', to: 'Legacy' }] })
+  const ctx = makeHostFixture(t, [])
+  const paths = [dir]
+  const inspect = async (options: unknown) => {
+    const store = openGlossary(ctx, Config(options))
+    try {
+      const snapshot = await store.run({ action: 'listWorkspaces' }) as WorkspaceDiscoveryView
+      return snapshot.sharing.pending
+    } finally { await store.close() }
+  }
+  const empty: Sharing = { version: 1, grants: [], isolated: [], external: [], pending: [] }
+  assert.deepEqual(await inspect({ paths }), paths)
+  assert.deepEqual(await inspect({ paths, sharing: empty }), [])
+  await assert.rejects(inspect({ paths, sharing: { ...empty, isolated: ['bad id'] } }), { code: 'invalid' })
+  assert.throws(() => Config({ paths, sharing: { ...empty, version: 2 } }), /sharing/)
 })

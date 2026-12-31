@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "草稿术语校对",
-    "description": "本地校对草稿中的术语，确认后才应用建议。按需加入含 .dsh/glossary-extract/plan.json 的目录，即可在草稿校对与「口述润色」中共用规则和例句。",
+    "description": "在本地校对草稿术语，确认后才应用建议。在「工作区词库」中，可将词库限于本区使用，或与桌面输入法和接收共享的工作区共享术语和例句。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

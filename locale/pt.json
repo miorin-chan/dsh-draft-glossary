@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Glossário de rascunhos",
-    "description": "Revise os termos do rascunho localmente e escolha quais correções aplicar. Ative pastas com .dsh/glossary-extract/plan.json para compartilhar regras e exemplos com “Revisão do ditado”."
+    "description": "Revise os termos do rascunho localmente e escolha quais correções aplicar. Em “Glossários dos espaços de trabalho”, restrinja cada glossário ao seu espaço ou compartilhe termos e exemplos com a entrada de texto no computador e os espaços que aceitam glossários compartilhados."
   }
 }

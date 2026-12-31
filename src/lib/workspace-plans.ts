@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { exampleKey, termKey, type Example, type Rule } from '@miorin/text-morphisms/glossary'
@@ -102,42 +102,58 @@ export function parseWorkspacePlan(raw: unknown): ParsedWorkspacePlan {
   return { rules, dictationKeys, selected, examples }
 }
 
-type CacheEntry = { mtimeMs: number; size: number; plan: LoadedWorkspacePlan }
+export type PlanFailure = 'missing' | 'unreadable' | 'invalid' | 'changed'
+type ReadyPlan = ParsedWorkspacePlan & { ready: true; stamp: string }
+export type LoadedWorkspacePlan = ReadyPlan | { ready: false; stamp: PlanFailure }
 
-export type LoadedWorkspacePlan =
-  | (ParsedWorkspacePlan & { ready: true; stamp: string })
-  | { ready: false; stamp: 'missing'; rules: []; selected: []; examples: [] }
+function fileFailure(error: unknown): PlanFailure {
+  return isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR') ? 'missing' : 'unreadable'
+}
+
+// Only explicit selections and pending legacy aliases can resolve to a different
+// path. A saved physical directory must never follow a replacement symlink.
+export function inspectPath(raw: unknown) {
+  const path = normalizeWorkspacePath(raw)
+  try {
+    return { path: realpathSync(path) }
+  } catch (error) {
+    return { path, failure: fileFailure(error) }
+  }
+}
 
 export function createWorkspacePlanCache() {
-  const cache = new Map<string, CacheEntry>()
-  const empty: LoadedWorkspacePlan = { ready: false, stamp: 'missing', rules: [], selected: [], examples: [] }
+  const cache = new Map<string, ReadyPlan>()
 
   function read(dir: string): LoadedWorkspacePlan {
-    const file = join(dir, PLAN_REL_PATH)
-    let stat: ReturnType<typeof statSync>
     try {
-      stat = statSync(file)
+      if (normalizeWorkspacePath(dir) !== dir) return { ready: false, stamp: 'invalid' }
     } catch {
-      cache.delete(dir)
-      return empty
+      return { ready: false, stamp: 'invalid' }
     }
-    if (!stat.isFile()) {
+    const file = join(dir, PLAN_REL_PATH)
+    function failed(stamp: PlanFailure): LoadedWorkspacePlan {
       cache.delete(dir)
-      return empty
+      return { ready: false, stamp }
     }
-    const hit = cache.get(dir)
-    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
-      return hit.plan
+    let stamp: string
+    let text: string
+    try {
+      if (realpathSync(file) !== file) return failed('changed')
+      const stat = statSync(file)
+      if (!stat.isFile()) return failed('invalid')
+      stamp = `${stat.ino}:${stat.mtimeMs}:${stat.size}`
+      const hit = cache.get(dir)
+      if (hit?.stamp === stamp) return hit
+      text = readFileSync(file, 'utf8')
+    } catch (error) {
+      return failed(fileFailure(error))
     }
     try {
-      const parsed = parseWorkspacePlan(JSON.parse(readFileSync(file, 'utf8')))
-      const stamp = `${Math.trunc(stat.mtimeMs)}:${stat.size}`
-      const plan: LoadedWorkspacePlan = { ready: true, stamp, ...parsed }
-      cache.set(dir, { mtimeMs: stat.mtimeMs, size: stat.size, plan })
+      const plan: ReadyPlan = { ready: true, stamp, ...parseWorkspacePlan(JSON.parse(text)) }
+      cache.set(dir, plan)
       return plan
     } catch {
-      cache.delete(dir)
-      return empty
+      return failed('invalid')
     }
   }
 

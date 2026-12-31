@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { createTestConfigForm, installDomEnvironment } from '@miorin/dsh-plugin-test-kit'
+import { Context } from '@deepseek-ai/cordis'
+import {
+  createDomRootManager, createTestConfigForm, createTestPrimitives, installDomEnvironment,
+} from '@miorin/dsh-plugin-test-kit'
 import React from 'react'
 import { readGlossaryResponse } from '../lib/glossary-client.js'
+import { glossaryRoute, openGlossary } from '../lib/glossary-host.js'
 import type { GlossaryConfig } from '../lib/glossary.js'
 import { glossaryLabels, glossaryText } from '../lib/glossary-labels.js'
+import type { Sharing, WorkspaceInfo } from '../lib/sharing.js'
 import { createWorkspacePanel, type GlossaryUi } from '../lib/workspace-panel.js'
 
 function tempDir(t: TestContext, prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
@@ -57,158 +62,389 @@ test('readGlossaryResponse accepts resolve/check payloads and preserves error co
   await assert.rejects(readGlossaryResponse('resolve', new Response(null, { status: 503 })), { code: 'unavailable' })
 })
 
-test('WorkspacePanel toggles baseEnabled, adds recommended and manual paths via ConfigForm, and removes missing paths', async t => {
-  const dirReady = tempDir(t, 'settings-ready-')
-  const dirEmpty = tempDir(t, 'settings-empty-')
-  const dirExt = tempDir(t, 'settings-ext-')
-  const dirNoPlan = tempDir(t, 'settings-noplan-')
-  const dirMissing = join(dirEmpty, 'removed-dir')
-  writePlan(dirReady, { rules: [{ from: 'DSH', to: 'DSH' }], examples: [{ text: '打开边记部面板。' }] })
-  writePlan(dirExt, { rules: [{ from: 'FVTT', to: 'FVTT' }], examples: [] })
+const labels = glossaryLabels.zh
 
-  const dom = installDomEnvironment({ fromUrl: import.meta.url })
-  t.after(() => dom.restore())
-  const { createRoot } = await import('react-dom/client')
-  const { act } = React
-  const prevAct = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT
-  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
-  t.after(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct })
+function sharing(overrides: Partial<Sharing> = {}): Sharing {
+  return { version: 1, grants: [], isolated: [], external: [], pending: [], ...overrides }
+}
 
-  const rawForm = createTestConfigForm<GlossaryConfig>({
-    baseEnabled: true,
-    paths: [dirMissing],
-  })
-  const form: typeof rawForm = {
-    ...rawForm,
+async function mountPanel(
+  t: TestContext, workspaces: WorkspaceInfo[], initial: GlossaryConfig = { baseEnabled: true, paths: [] },
+) {
+  const config = createTestConfigForm(initial, { revision: 7 })
+  const value = () => config.getSnapshot().value!
+  const form: typeof config = {
+    ...config,
     subscribe(listener) {
       assert.equal(this, form)
-      return rawForm.subscribe(listener)
+      return config.subscribe(listener)
     },
     getSnapshot() {
       assert.equal(this, form)
-      return rawForm.getSnapshot()
+      return config.getSnapshot()
     },
-    mutate(ops, rev) {
+    mutate(ops, revision) {
       assert.equal(this, form)
-      return rawForm.mutate(ops, rev)
+      return config.mutate(ops, revision)
     },
   }
 
-  const origDoc = globalThis.document
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: dom.document })
-  Object.defineProperty(dom.document, 'baseURI', { configurable: true, value: 'https://local/' })
-  t.after(() => Object.defineProperty(globalThis, 'document', { configurable: true, value: origDoc }))
+  const ctx = new Context()
+  const spaces = workspaces.map(ws => ({ ...ws, sessionIds: [], defaultEnvironmentId: `env-${ws.id}` }))
+  const paths = (id: string) => spaces.find(ws => ws.defaultEnvironmentId === id)!.paths
+  ctx.provide('workspaceRegistry', {
+    list: () => spaces,
+    get: (id: string) => spaces.find(ws => ws.id === id),
+    environments: {
+      get: (id: string) => ({ resources: paths(id).map(path => ({ kind: 'dir', path })) }),
+      mainDirectory: (id: string) => paths(id)[0],
+    },
+  })
+  ctx.provide('sessionPersistence', { stat: async () => undefined })
+  const store = openGlossary(ctx, {
+    get baseEnabled() { return value().baseEnabled },
+    get paths() { return value().paths },
+    get sharing() { return value().sharing },
+  })
+  const route = glossaryRoute(store)
+  const transport = t.mock.method(globalThis, 'fetch', (url: URL | RequestInfo, init?: RequestInit) =>
+    route.fetch(new Request(url, init)))
+  const requests = () => transport.mock.calls.map(call => JSON.parse(String(call.arguments[1]?.body)))
 
-  const origFetch = globalThis.fetch
-  t.after(() => { globalThis.fetch = origFetch })
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body ?? '{}'))
-    if (body.action === 'validatePath') {
-      if (body.path === dirNoPlan) return Response.json({ error: 'missingPlan' }, { status: 400 })
-      return Response.json({ path: body.path })
-    }
-    const paths = form.getSnapshot().value?.paths ?? []
-    const added = paths.map(path => ({
-      title: path === dirMissing ? 'removed-dir' : path.split('/').at(-1)!,
-      path,
-      ready: path === dirReady || path === dirExt,
-      ruleCount: path === dirReady || path === dirExt ? 1 : 0,
-      exampleCount: path === dirReady ? 1 : 0,
-    }))
-    const recommended = [
-      { title: 'Ready WS', path: dirReady, ready: true, ruleCount: 1, exampleCount: 1 },
-      { title: 'Empty WS', path: dirEmpty, ready: false, ruleCount: 0, exampleCount: 0 },
-    ].filter(item => !paths.includes(item.path))
-    return Response.json({
-      base: {
-        name: 'CasePolice 2.2.1 · LobeHub 6.21.0',
-        url: '', aiUrl: '', speechUrl: '', mixedUrl: '',
-        speechCount: 72, mixedCount: 101, count: 845, updatedAt: '2026-01-01T00:00:00Z',
-      },
-      added,
-      recommended,
+  const dom = installDomEnvironment({ fromUrl: import.meta.url })
+  const roots = createDomRootManager({ fromUrl: import.meta.url })
+  t.after(async () => {
+    await roots.unmountAllAsync()
+    dom.restore()
+    await store.close()
+    await ctx.fiber.dispose()
+  })
+  const Panel = createWorkspacePanel(createTestPrimitives(React) as GlossaryUi)
+  const mount = () => roots.mountAsync(React.createElement(Panel, { t: glossaryText('zh'), form }))
+  await mount()
+
+  function element<T extends Element = HTMLElement>(selector: string): T {
+    const node = document.querySelector<T>(selector)
+    assert.ok(node, `Missing ${selector}`)
+    return node
+  }
+  const row = (path: string) => element(`[data-path=${JSON.stringify(path)}]`)
+  function button(label: string, within: ParentNode = document) {
+    const matches = [...within.querySelectorAll('button')].filter(node =>
+      node.getAttribute('role') === 'switch' ? node.getAttribute('aria-label') === label : node.textContent?.trim() === label)
+    assert.equal(matches.length, 1, `Expected one button named ${label}`)
+    return matches[0]
+  }
+  async function click(label: string, within?: ParentNode) {
+    const target = button(label, within)
+    assert.ok(!target.disabled, `Disabled button ${label}`)
+    await React.act(async () => { target.click() })
+  }
+  const manage = (id: string) => click(labels.manage, element(`[data-workspace-id="${id}"]`))
+  async function type(label: string, text: string) {
+    const input = element<HTMLInputElement>(`input[aria-label="${label}"]`)
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
     })
-  }) as typeof fetch
-
-  const ui: GlossaryUi = {
-    Button: ({ children, disabled, onClick, className }) =>
-      React.createElement('button', { type: 'button', disabled, onClick, className }, children),
-    Input: ({ value, onChange, onKeyDown, disabled, placeholder, className, 'aria-label': ariaLabel }) =>
-      React.createElement('input', { value, onChange, onKeyDown, disabled, placeholder, className, 'aria-label': ariaLabel }),
-    Switch: ({ checked, disabled, onChange, label }) =>
-      React.createElement('button', {
-        type: 'button', role: 'switch', 'aria-checked': String(checked), 'aria-label': label, disabled,
-        onClick: () => onChange(!checked),
-      }),
-    Tag: ({ children }) => React.createElement('span', { className: 'tag' }, children),
   }
+  async function reopen() {
+    await roots.unmountAllAsync()
+    assert.equal(config.listenerCount, 0)
+    await mount()
+  }
+  return { button, click, config, element, manage, reopen, requests, row, store, type, value }
+}
 
-  const Panel = createWorkspacePanel(ui)
-  const container = dom.document.createElement('div')
-  dom.document.body.appendChild(container)
-  const root = createRoot(container)
+test('workspace grants inspect only the chosen folder and require separate confirmation to share', async t => {
+  const main = tempDir(t, 'project-')
+  const extra = tempDir(t, 'extra-')
+  writePlan(extra, {
+    rules: [{ from: '绘画', to: '会话', evidence: 'user', dictation: true }],
+    examples: [{ text: '打开当前会话。', pinned: true }],
+  })
+  const { button, click, config, element, manage, requests, row, value } = await mountPanel(t, [
+    { id: 'project', title: 'Project', paths: [main, extra] },
+  ])
+  await manage('project')
+  assert.ok(row(main).textContent?.includes(labels.primary))
+  assert.ok(row(extra).textContent?.includes(labels.additional))
+  assert.ok(requests().every(request => request.action === 'listWorkspaces'))
 
-  const flush = async () => {
-    for (let i = 0; i < 4; i++) {
-      await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+  await click(labels.local, row(extra))
+  assert.deepEqual(requests().filter(request => request.action === 'inspectDirectory').map(request => request.path), [extra])
+  assert.match(document.body.textContent!, /1 条规则 · 1 条例句/)
+  assert.match(document.body.textContent!, /1 条已授权听写纠错/)
+  assert.ok(!document.querySelector('[role=dialog]'))
+  assert.equal(config.writes.length, 0)
+  await click(labels.confirmChange)
+  const grant = { workspaceId: 'project', path: extra, scope: 'local' } as const
+  assert.deepEqual(value().sharing, sharing({ grants: [grant] }))
+
+  await click(labels.shared, row(extra))
+  const dialog = element('[role=dialog]')
+  for (const detail of ['Project', extra, labels.shareImpact, labels.shareLimits]) {
+    assert.ok(dialog.textContent?.includes(detail), detail)
+  }
+  await click(labels.cancel, dialog)
+  assert.ok(!document.querySelector('[role=dialog]'))
+  assert.ok(document.activeElement === button(labels.shared, row(extra)))
+  assert.equal(config.writes.length, 1)
+  assert.deepEqual(value().sharing?.grants, [grant])
+
+  await click(labels.shared, row(extra))
+  await click(labels.confirmShare)
+  const shared = { ...grant, scope: 'shared' } as const
+  assert.deepEqual(value().sharing, sharing({ grants: [shared] }))
+  assert.equal(button(labels.receive).getAttribute('aria-checked'), 'true')
+  await click(labels.receive)
+  assert.equal(button(labels.receive).getAttribute('aria-checked'), 'false')
+  assert.deepEqual(value().sharing, sharing({ grants: [shared], isolated: ['project'] }))
+  await click(labels.withdraw, row(extra))
+  await click(labels.confirmChange)
+  assert.deepEqual(value().sharing, sharing({ grants: [grant], isolated: ['project'] }))
+})
+
+test('a second local folder shows overflow before saving and a changed preview requires another review', async t => {
+  const main = tempDir(t, 'first-')
+  const extra = tempDir(t, 'second-')
+  const selected = Array.from({ length: 8 }, (_, index) => `Tool${index}`)
+  writePlan(main, {
+    rules: selected.map(word => ({ from: word, to: word })), selected,
+    examples: [{ text: '第一句。', pinned: true }, { text: '第二句。', pinned: true }],
+  })
+  const rules = [{ from: 'ExtraTool', to: 'ExtraTool' }]
+  writePlan(extra, { rules, selected: ['ExtraTool'], examples: [{ text: '超出固定句预算。', pinned: true }] })
+  const initial = sharing({ grants: [{ workspaceId: 'owner', path: main, scope: 'local' }] })
+  const { click, config, element, manage, row, value } = await mountPanel(t, [
+    { id: 'owner', title: 'Project', paths: [main, extra] },
+  ], { paths: [], sharing: initial })
+  await manage('owner')
+  await click(labels.local, row(extra))
+  for (const detail of [labels.overSelected, 'ExtraTool', labels.overPinned, '超出固定句预算。']) {
+    assert.ok(row(extra).textContent?.includes(detail), detail)
+  }
+  // Only a rule changes. Counts, masks and both overflow lists are identical.
+  writePlan(extra, { rules: [{ from: 'ChangedTool', to: 'ExtraTool' }], selected: ['ExtraTool'],
+    examples: [{ text: '超出固定句预算。', pinned: true }] })
+  await click(labels.confirmChange)
+  assert.ok(element('[role=alert]').textContent?.includes(labels.conflict))
+  assert.equal(config.writes.length, 0)
+  assert.deepEqual(value().sharing, initial)
+})
+
+test('manual folders report missing plans and duplicates, and sharing requires confirmation', async t => {
+  const empty = tempDir(t, 'empty-')
+  const external = tempDir(t, 'standalone-')
+  writePlan(external, { rules: [{ from: 'FVTT', to: 'FVTT' }] })
+  const { button, click, config, element, type, value } = await mountPanel(t, [])
+  assert.equal(button(labels.glossBase).getAttribute('aria-checked'), 'true')
+  await click(labels.glossBase)
+  assert.equal(value().baseEnabled, false)
+  assert.equal(value().sharing, undefined)
+
+  await type(labels.external, empty)
+  await click(labels.addDirectory)
+  assert.match(element('[role=alert]').textContent!, /plan\.json/)
+  await type(labels.external, external)
+  await click(labels.addDirectory)
+  assert.ok(element('[role=dialog]').textContent?.includes(external))
+  assert.equal(config.writes.length, 1)
+  config.setRejectWrites(true)
+  await click(labels.confirmShare)
+  assert.ok(element('[role=alert]').textContent?.includes(labels.saveFailed))
+  assert.deepEqual(value(), { baseEnabled: false, paths: [] })
+  config.setRejectWrites(false)
+  await click(labels.confirmShare)
+  assert.deepEqual(value(), { baseEnabled: false, paths: [], sharing: sharing({ external: [external] }) })
+
+  await type(labels.external, external)
+  await click(labels.addDirectory)
+  assert.ok(element('[role=alert]').textContent?.includes(labels.wsDuplicate))
+  assert.equal(config.writes.length, 3)
+  await click(labels.stopSharing)
+  await click(labels.confirmChange)
+  assert.deepEqual(value().sharing, sharing())
+})
+
+test('opting out before migration commits both fields once and survives cancellation, partial review and reopening', async t => {
+  const project = tempDir(t, 'legacy-')
+  const missing = join(project, 'missing')
+  writePlan(project, { rules: [{ from: 'Sideby', to: 'Sideby' }] })
+  const { click, config, manage, reopen, row, value } = await mountPanel(t, [
+    { id: 'owner', title: 'Project', paths: [project] },
+    { id: 'reader', title: 'Reader', paths: [tempDir(t, 'reader-')] },
+  ], { baseEnabled: false, paths: [project, missing] })
+  assert.match(document.body.textContent!, /1 个仍在使用 · 1 个已暂停/)
+  await manage('owner')
+  assert.ok(row(project).textContent?.includes(labels.legacyActive))
+  assert.ok(row(project).querySelector('[aria-pressed]') === null)
+  await click(labels.review, row(project))
+  assert.ok(row(missing).textContent?.includes(labels.legacyPaused))
+  await click(labels.bindShared, row(project))
+  await click(labels.previewChanges)
+  assert.ok(document.body.textContent?.includes(labels.sharingList))
+  assert.ok(document.body.textContent?.includes(project))
+  await click(labels.cancel)
+  await click(labels.cancel)
+  assert.equal(config.writes.length, 0)
+  await reopen()
+
+  await manage('reader')
+  await click(labels.inspectLocal)
+  assert.ok(document.body.textContent?.includes(project))
+  await click(labels.receive)
+  assert.ok(document.body.textContent?.includes(labels.previewHint))
+  assert.ok(!document.body.textContent?.includes(project))
+  await click(labels.closePreview)
+  const pending = sharing({ isolated: ['reader'], pending: [project, missing] })
+  assert.deepEqual(config.writes, [{
+    kind: 'mutate', expectedRevision: 7, ops: [
+      { op: 'set', path: ['sharing'], value: pending },
+      { op: 'set', path: ['paths'], value: [] },
+    ],
+  }])
+  assert.deepEqual(value(), { baseEnabled: false, paths: [], sharing: pending })
+  await click(labels.done)
+  await click(labels.review)
+  await click(labels.bindLocal, row(project))
+  await click(labels.previewChanges)
+  assert.match(document.body.textContent!, /还有 1 个旧目录待处理/)
+  assert.equal(config.writes.length, 1)
+  await click(labels.confirmList)
+  const grants = [{ workspaceId: 'owner', path: project, scope: 'local' }] as const
+  assert.deepEqual(value().sharing, { ...pending, grants, pending: [missing] })
+
+  await reopen()
+  await click(labels.review)
+  assert.ok(!document.querySelector(`[data-path=${JSON.stringify(project)}]`))
+  await click(labels.disable, row(missing))
+  await click(labels.previewChanges)
+  await click(labels.confirmList)
+  await reopen()
+  assert.ok(!document.body.textContent?.includes(labels.review))
+  assert.deepEqual(value(), { baseEnabled: false, paths: [], sharing: { ...pending, grants, pending: [] } })
+  assert.equal(config.writes.length, 3)
+})
+
+test('adding a pending alias opens one migration row and leaves ambiguous ownership to the user', async t => {
+  const root = tempDir(t, 'aliases-')
+  const project = join(root, 'project')
+  const alias = join(root, 'link')
+  writePlan(project, { rules: [{ from: 'BlockedTool', to: null }] })
+  symlinkSync(project, alias, 'junction')
+  const { button, click, config, element, row, type, value } = await mountPanel(t, [
+    { id: 'first', title: 'Project', paths: [project] },
+    { id: 'second', title: 'Project', paths: [root, project] },
+  ], { paths: [project, alias] })
+  await type(labels.external, alias)
+  await click(labels.addDirectory)
+  assert.ok(!document.querySelector('[role=dialog]'))
+  assert.equal(document.querySelectorAll('[data-path]').length, 1)
+  assert.ok(row(project).textContent?.includes(alias))
+  assert.ok(button(labels.previewChanges).disabled)
+  const second = element('[data-workspace-id="second"]')
+  assert.ok(second.textContent?.includes(labels.gain))
+  await click(labels.bindShared, second)
+  await click(labels.previewChanges)
+  for (const detail of [labels.loss, 'Project · first', labels.unmasked, 'BlockedTool', labels.sharingList, 'Project · second']) {
+    assert.ok(document.body.textContent?.includes(detail), detail)
+  }
+  assert.equal(config.writes.length, 0)
+  await click(labels.confirmList)
+  assert.deepEqual(value().sharing, sharing({ grants: [{ workspaceId: 'second', path: project, scope: 'shared' }] }))
+  assert.deepEqual(value().paths, [])
+})
+
+test('a concurrent revocation during migration validation survives rechecking the retained draft', async t => {
+  const project = tempDir(t, 'pending-')
+  const other = tempDir(t, 'revoked-')
+  for (const path of [project, other]) writePlan(path, { rules: [{ from: 'FVTT', to: 'FVTT' }] })
+  const current = sharing({ pending: [project], external: [other] })
+  const { click, config, element, row, store, value } = await mountPanel(t, [
+    { id: 'owner', title: 'Project', paths: [project] },
+  ], { paths: [], sharing: current })
+  await click(labels.review)
+  await click(labels.bindShared, row(project))
+
+  // Publish the other window's write between the Host reading the draft and the UI receiving its preview.
+  const revoked = { paths: [], sharing: { ...current, external: [] } }
+  const run = store.run.bind(store)
+  t.mock.method(store, 'run', async (input: { action: string }, signal?: AbortSignal) => {
+    const result = await run(input, signal)
+    if (input.action === 'prepareSharing' && config.getSnapshot().revision === 7) {
+      config.publish({ value: revoked, revision: 8 })
     }
-  }
+    return result
+  })
+  await click(labels.previewChanges)
+  assert.ok(element('[role=alert]').textContent?.includes(labels.conflict))
+  assert.ok(element('[role=alert]').textContent?.includes(other))
+  assert.deepEqual(value(), revoked)
+  assert.equal(config.writes.length, 0)
+  await click(labels.previewChanges)
+  await click(labels.confirmList)
+  assert.equal(config.writes.at(-1)?.expectedRevision, 8)
+  assert.deepEqual(value().sharing, sharing({ grants: [{ workspaceId: 'owner', path: project, scope: 'shared' }] }))
+})
 
-  try {
-    await act(async () => { root.render(React.createElement(Panel, { t: glossaryText('zh'), form })) })
-    await flush()
+test('read-only previews switch from conflicting global sources to an isolated workspace', async t => {
+  const left = tempDir(t, 'first-')
+  const right = tempDir(t, 'second-')
+  writePlan(left, { rules: [{ from: 'SharedConflict', to: 'First' }] })
+  writePlan(right, { rules: [{ from: 'SharedConflict', to: 'Second' }] })
+  const { button, click, config, element, requests } = await mountPanel(t, [
+    { id: 'reader', title: 'Reader', paths: [tempDir(t, 'reader-')] },
+  ], { sharing: sharing({ isolated: ['reader'], external: [left, right] }) })
+  await React.act(async () => { config.setWritable(false) })
+  assert.ok(button(labels.glossBase).disabled)
+  await click(labels.inspectSources)
+  assert.ok(document.body.textContent?.includes(labels.conflicts))
+  assert.match(document.body.textContent!, /SharedConflict/)
+  await click(labels.desktop)
+  await click('Reader', element('[role=menu]'))
+  assert.ok(document.body.textContent?.includes(labels.previewHint))
+  assert.ok(!document.body.textContent?.includes('SharedConflict'))
+  assert.deepEqual(requests().filter(request => request.action === 'previewScope').map(request => request.workspaceId),
+    [null, 'reader'])
+  assert.equal(config.writes.length, 0)
+})
 
-    // Base glossary switch toggles baseEnabled in ConfigForm.
-    const baseSwitch = container.querySelector('[role="switch"]') as HTMLButtonElement
-    assert.equal(baseSwitch.getAttribute('aria-checked'), 'true')
-    await act(async () => { baseSwitch.click() })
-    await flush()
-    assert.equal(form.getSnapshot().value?.baseEnabled, false)
+test('withdrawing just one grant shows the other provider and keeps its ordinary suggestions', async t => {
+  const path = tempDir(t, 'co-owned-')
+  writePlan(path, { rules: [{ from: 'FVTT', to: 'FVTT' }] })
+  const first = { workspaceId: 'a', path, scope: 'shared' } as const
+  const second = { ...first, workspaceId: 'b' }
+  const { click, manage, row, value } = await mountPanel(t, [
+    { id: 'a', title: 'Alpha', paths: [path] }, { id: 'b', title: 'Beta', paths: [path] },
+  ], { sharing: sharing({ grants: [first, second] }) })
+  await manage('a')
+  await click(labels.withdraw, row(path))
+  assert.ok(row(path).textContent?.includes(labels.remaining))
+  assert.ok(row(path).textContent?.includes('Beta'))
+  await click(labels.confirmChange)
+  await click(labels.off, row(path))
+  await click(labels.confirmChange)
+  assert.deepEqual(value().sharing?.grants, [second])
+  assert.ok(row(path).textContent?.includes(labels.stillReceived))
+  await click(labels.receive)
+  assert.ok(!row(path).textContent?.includes(labels.stillReceived))
+})
 
-    // Missing path is shown and removable.
-    assert.ok(container.textContent?.includes('未找到词典'))
-    const removeBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === '移除')!
-    await act(async () => { removeBtn.click() })
-    await flush()
-    assert.deepEqual(form.getSnapshot().value?.paths, [])
-
-    // Recommended workspace without plan is disabled; ready workspace joins cleanly.
-    const recRegion = container.querySelector('[aria-label="推荐工作区"]')!
-    const recButtons = [...recRegion.querySelectorAll('button')]
-    assert.equal(recButtons[0].disabled, false)
-    assert.equal(recButtons[1].disabled, true)
-    await act(async () => { recButtons[0].click() })
-    await flush()
-    assert.deepEqual(form.getSnapshot().value?.paths, [dirReady])
-
-    // Manual path without plan.json reports wsMissingPlan without mutating ConfigForm.
-    const input = container.querySelector('input') as HTMLInputElement
-    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
-    const setInput = async (val: string) => {
-      await act(async () => {
-        setter.call(input, val)
-        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-      })
-    }
-    const addBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === '加入')!
-    await setInput(dirNoPlan)
-    await act(async () => { addBtn.click() })
-    await flush()
-    assert.ok(container.querySelector('[role="alert"]')?.textContent?.includes('plan.json'))
-    assert.deepEqual(form.getSnapshot().value?.paths, [dirReady])
-
-    // Duplicate path reports wsDuplicate.
-    await setInput(dirReady)
-    await act(async () => { addBtn.click() })
-    await flush()
-    assert.ok(container.querySelector('[role="alert"]')?.textContent?.includes('已在列表中'))
-
-    // Valid external path joins ConfigForm.
-    await setInput(dirExt)
-    await act(async () => { addBtn.click() })
-    await flush()
-    assert.deepEqual(form.getSnapshot().value?.paths, [dirReady, dirExt])
-  } finally {
-    await act(async () => { root.unmount() })
-  }
+test('a disabled legacy file is still checked for changes to the masks shown for review', async t => {
+  const path = tempDir(t, 'remove-mask-')
+  writePlan(path, { rules: [{ from: 'OldMask', to: null }] })
+  const { click, config, element, row, value } = await mountPanel(t, [], { paths: [path] })
+  await click(labels.review)
+  await click(labels.disable, row(path))
+  await click(labels.previewChanges)
+  assert.ok(document.body.textContent?.includes('OldMask'))
+  writePlan(path, { rules: [{ from: 'AnotherMask', to: null }] })
+  await click(labels.confirmList)
+  assert.ok(element('[role=alert]').textContent?.includes(labels.conflict))
+  assert.equal(config.writes.length, 0)
+  await click(labels.previewChanges)
+  assert.ok(document.body.textContent?.includes('AnotherMask'))
+  await click(labels.confirmList)
+  assert.deepEqual(value().sharing, sharing())
 })

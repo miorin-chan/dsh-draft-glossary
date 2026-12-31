@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Begriffe im Entwurf",
-    "description": "Prüfen Sie Begriffe im Entwurf lokal und wählen Sie die Korrekturen aus. Aktivieren Sie Projektordner mit .dsh/glossary-extract/plan.json, um Regeln und Beispiele mit „Diktat überarbeiten“ zu teilen."
+    "description": "Prüfen Sie Begriffe im Entwurf lokal und wählen Sie die Korrekturen aus. Unter „Glossare der Arbeitsbereiche“ können Sie ein Glossar auf einen Arbeitsbereich beschränken oder Begriffe und Beispiele für die Desktop-Eingabe und teilnehmende Arbeitsbereiche freigeben."
   }
 }

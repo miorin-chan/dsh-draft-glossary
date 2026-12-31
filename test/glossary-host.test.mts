@@ -262,8 +262,8 @@ test('session membership checks reject unknown sessions and mismatched workspace
   assert.equal((await post('{}', 'text/plain')).status, 415)
   assert.equal((await post('{')).status, 400)
   assert.equal((await post(JSON.stringify({ action: 'save' }))).status, 400)
-  assert.equal((await post(JSON.stringify({ action: 'validatePath', path: dirA }))).status, 200)
-  assert.equal((await post(JSON.stringify({ action: 'validatePath', path: join(dirA, 'nope') }))).status, 400)
+  assert.equal((await post(JSON.stringify({ action: 'inspectDirectory', path: dirA }))).status, 200)
+  assert.equal((await post(JSON.stringify({ action: 'inspectDirectory', path: null }))).status, 400)
   assert.equal((await post(JSON.stringify({ action: 'check', sessionId: 's-a', workspaceId: 'a', version: 'stale' }))).status, 409)
 })
 
@@ -277,6 +277,7 @@ test('registerGlossary exposes miorin/glossary/resolve only while active and dis
   t.after(() => ctx.fiber.dispose())
   let autoConfigured: unknown
   ctx.provide('settings', {
+    describe: () => [],
     configure(opts: unknown) {
       autoConfigured = opts
       return () => {}

@@ -3,12 +3,16 @@ import type * as ReactModule from 'react'
 import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import type { EffectiveRule } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
-import type { DiscoveredWorkspaceItem, GlossaryVersion, ResolvedGlossary, WorkspaceDiscoveryView } from './glossary.js'
+import type { GlossaryVersion, ResolvedGlossary } from './glossary.js'
+import { isSharing, record, strings, type DirectoryInfo, type ScopePreview, type Sharing, type WorkspaceDiscoveryView } from './sharing.js'
 
 export type WorkspaceDiscoveryRequest = { action: 'listWorkspaces' }
 type CheckRequest = GlossaryVersion & { action: 'check', sessionId: string }
 type ResolveRequest = { action: 'resolve', sessionId: string, workspaceId?: string | null }
-type GlossaryRequest = CheckRequest | ResolveRequest | WorkspaceDiscoveryRequest | { action: 'validatePath', path: string }
+type GlossaryRequest = CheckRequest | ResolveRequest | WorkspaceDiscoveryRequest
+  | { action: 'inspectDirectory'; path: string }
+  | { action: 'prepareSharing'; sharing: Sharing }
+  | { action: 'previewScope'; workspaceId: string | null }
 
 export interface GlossaryScope extends GlossaryVersion {
   sessionId: string
@@ -31,10 +35,6 @@ export function notifyGlossary() {
 
 export function refreshGlossary() {
   for (const listener of listeners) listener()
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function effectiveRule(value: unknown): value is EffectiveRule {
@@ -76,32 +76,60 @@ function post(body: GlossaryRequest, signal?: AbortSignal) {
   })
 }
 
-function discoveredWorkspaceItem(value: unknown): value is DiscoveredWorkspaceItem {
-  return record(value) && typeof value.title === 'string' && typeof value.path === 'string'
-    && typeof value.ready === 'boolean'
-    && typeof value.ruleCount === 'number' && Number.isInteger(value.ruleCount) && value.ruleCount >= 0
-    && typeof value.exampleCount === 'number' && Number.isInteger(value.exampleCount) && value.exampleCount >= 0
+function count(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-function baseInfo(value: unknown): value is WorkspaceDiscoveryView['base'] {
-  return record(value) && typeof value.name === 'string' && typeof value.count === 'number'
-    && typeof value.updatedAt === 'string'
+function source(value: unknown) {
+  return record(value) && typeof value.path === 'string'
+    && typeof value.status === 'string' && ['ready', 'invalid', 'missing', 'unreadable', 'changed'].includes(value.status)
 }
 
-export async function workspaceDiscoveryRequest(body: WorkspaceDiscoveryRequest, signal?: AbortSignal): Promise<WorkspaceDiscoveryView> {
+function directory(value: unknown): value is DirectoryInfo {
+  return source(value) && record(value) && typeof value.stamp === 'string' && strings(value.aliases) && strings(value.masks)
+    && count(value.ruleCount) && count(value.exampleCount) && count(value.selectedCount)
+    && count(value.pinnedCount) && count(value.dictationCount)
+}
+
+function discovery(value: unknown): value is WorkspaceDiscoveryView {
+  return record(value) && record(value.base) && typeof value.base.name === 'string' && count(value.base.count)
+    && typeof value.base.updatedAt === 'string' && isSharing(value.sharing)
+    && Array.isArray(value.directories) && value.directories.every(directory)
+    && Array.isArray(value.workspaces) && value.workspaces.every(ws => record(ws) && typeof ws.id === 'string'
+      && typeof ws.title === 'string' && strings(ws.paths) && ws.paths.length > 0)
+    && Array.isArray(value.overflow) && value.overflow.every(ws => record(ws) && typeof ws.workspaceId === 'string'
+      && strings(ws.selected) && strings(ws.pinned))
+}
+
+function preview(value: unknown): value is ScopePreview {
+  return record(value) && typeof value.baseEnabled === 'boolean'
+    && Array.isArray(value.sources) && value.sources.every(item => source(item)
+      && (item.scope === 'global' || item.scope === 'workspace'))
+    && Array.isArray(value.conflicts) && value.conflicts.every(item => record(item)
+      && typeof item.from === 'string' && strings(item.paths))
+    && count(value.selectedCount) && count(value.pinnedCount) && count(value.dynamicCount) && count(value.dictationCount)
+}
+
+async function settingsRequest<T>(body: GlossaryRequest, validate: (value: unknown) => value is T, signal?: AbortSignal) {
   const raw = await readResponse(await post(body, signal))
-  if (!record(raw) || !baseInfo(raw.base)
-    || !Array.isArray(raw.added) || !raw.added.every(discoveredWorkspaceItem)
-    || !Array.isArray(raw.recommended) || !raw.recommended.every(discoveredWorkspaceItem)) {
-    throw new Error('unavailable')
-  }
-  return { base: raw.base, added: raw.added, recommended: raw.recommended }
+  if (!validate(raw)) throw new Error('unavailable')
+  return raw
 }
 
-export async function validateWorkspacePathRequest(path: string, signal?: AbortSignal): Promise<string> {
-  const raw = await readResponse(await post({ action: 'validatePath', path }, signal))
-  if (!record(raw) || typeof raw.path !== 'string' || !raw.path) throw new Error('unavailable')
-  return raw.path
+export function workspaceDiscoveryRequest(body: WorkspaceDiscoveryRequest, signal?: AbortSignal) {
+  return settingsRequest(body, discovery, signal)
+}
+
+export function inspectDirectory(path: string, signal?: AbortSignal) {
+  return settingsRequest({ action: 'inspectDirectory', path }, directory, signal)
+}
+
+export function prepareSharing(sharing: Sharing, signal?: AbortSignal) {
+  return settingsRequest({ action: 'prepareSharing', sharing }, discovery, signal)
+}
+
+export function previewScope(workspaceId: string | null, signal?: AbortSignal) {
+  return settingsRequest({ action: 'previewScope', workspaceId }, preview, signal)
 }
 
 export function glossaryRequest(body: ResolveRequest, signal?: AbortSignal): Promise<ResolvedGlossary>

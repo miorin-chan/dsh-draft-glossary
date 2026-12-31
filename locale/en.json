@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Draft glossary",
-    "description": "Check draft terminology locally and choose which corrections to apply. Enable project folders containing .dsh/glossary-extract/plan.json to share rules and examples with Dictation refinement.",
+    "description": "Check terms locally and choose which corrections to apply. In Workspace glossaries, keep a glossary in one workspace or share terms and examples with desktop input and workspaces that accept shared glossaries.",
     "detail": "docs/DETAIL.md"
   }
 }

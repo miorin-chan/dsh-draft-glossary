@@ -2,11 +2,12 @@ import {
   EXAMPLE_LIMIT, PINNED_LIMIT, cycleKeys, exampleKey, termKey, validExampleText,
   type EffectiveRule, type Example, type Rule,
 } from '@miorin/text-morphisms/glossary'
-import type { SourceInfo } from './glossary-source.js'
+import type { Sharing } from './sharing.js'
 
 export interface GlossaryConfig {
   readonly baseEnabled?: boolean
   readonly paths?: readonly string[]
+  readonly sharing?: Sharing
 }
 
 export interface GlossaryVersion {
@@ -17,20 +18,6 @@ export interface GlossaryVersion {
 export interface ResolvedGlossary extends GlossaryVersion {
   rules: EffectiveRule[]
   baseEnabled: boolean
-}
-
-export interface DiscoveredWorkspaceItem {
-  title: string
-  path: string
-  ready: boolean
-  ruleCount: number
-  exampleCount: number
-}
-
-export interface WorkspaceDiscoveryView {
-  base: SourceInfo
-  added: DiscoveredWorkspaceItem[]
-  recommended: DiscoveredWorkspaceItem[]
 }
 
 export const TERM_LIMIT = 1000
