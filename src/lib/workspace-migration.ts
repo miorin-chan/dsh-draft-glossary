@@ -7,7 +7,8 @@ import {
 } from './sharing-draft.js'
 import { reject, type Prepared } from './workspace-form.js'
 import {
-  action, actions, ChoiceMenu, conflict, directoryFacts, feedback, list, note, overflow, providers, stack, workspaceName, type PanelProps,
+  action, actions, ChoiceMenu, conflict, directoryFacts, feedback, list, note, overflow, providers, shareNotice, stack, workspaceName,
+  type PanelProps,
 } from './workspace-ui.js'
 
 interface MigrationProps extends PanelProps {
@@ -134,7 +135,7 @@ function checklist(props: MigrationProps, rows: Selection[], plan: Prepared) {
     }),
     overflow(t, preview, grants.map(g => g.workspaceId)),
     list(t('sharingList'), global),
-    global.length > 0 && note(t('shareImpact')), global.length > 0 && note(t('shareLimits')),
+    global.length > 0 && shareNotice(t, preview),
     note(t('pendingCount', { count: legacyGroups(preview).length })))
 }
 

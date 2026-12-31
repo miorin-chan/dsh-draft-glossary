@@ -34,7 +34,13 @@ export const workspaceStyles = `
 .draft-glossary-menu span{white-space:normal;overflow-wrap:anywhere}
 .draft-glossary-dialog.draft-glossary-dialog{min-width:0;max-height:100%}
 .draft-glossary-dialog .draft-glossary-dialog-content{min-height:0;overflow:auto}
-@media(pointer:coarse){.draft-glossary-panel input{font-size:16px}}
+.draft-glossary-dialog.draft-glossary-desktop{width:min(520px,100%)}
+.draft-glossary-desktop .draft-glossary-input{box-sizing:border-box;width:100%;min-width:0}
+.draft-glossary-term{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:6px 0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
+.draft-glossary-term+.draft-glossary-term{border-top:0.5px solid var(--dsw-alias-border-l1)}
+.draft-glossary-term>span:first-child{min-width:0;flex:1 1 120px}
+.draft-glossary-term>span:last-child{display:flex;align-items:center;gap:8px;margin-inline-start:auto;min-width:0}
+@media(pointer:coarse){.draft-glossary-panel input,.draft-glossary-desktop input{font-size:16px}}
 `
 
 export function action(ui: GlossaryUi, label: string, onClick: ComponentProps<GlossaryUi['Button']>['onClick'],
@@ -70,6 +76,10 @@ export function conflict({ t, view }: PanelProps, before: WorkspaceDiscoveryView
     }
     for (const path of source.sharing.external) rows.set(`external:${path}`, { name: `${t('external')} · ${path}`, scope: t('shared') })
     for (const path of source.sharing.pending) rows.set(`legacy:${path}`, { name: `${t('pending')} · ${path}`, scope: t('shared') })
+    rows.set('desktop', { name: t('desktopDictation'), scope: t(source.sharing.desktop?.enabled ? 'desktopEnabled' : 'off') })
+    for (const key of source.sharing.desktop?.exceptions ?? []) {
+      rows.set(`desktop:${key}`, { name: `${t('desktopException')} · ${key}`, scope: t('desktopEnabled') })
+    }
     for (const ws of source.workspaces) {
       rows.set(`receive:${ws.id}`, { name: name(ws.id), scope: t(source.sharing.isolated.includes(ws.id) ? 'isolated' : 'receiving') })
     }
@@ -117,13 +127,23 @@ export function overflow(t: Translate, view: WorkspaceDiscoveryView, ids: string
       list(t('overSelected'), row.selected), list(t('overPinned'), row.pinned)))
 }
 
-export function providers(t: Translate, view: WorkspaceDiscoveryView, path: string, excludeId?: string) {
+export function confirmedProviders(t: Translate, view: WorkspaceDiscoveryView, path: string, excludeId?: string) {
   const owners = view.sharing.grants.filter(g => g.path === path && g.scope === 'shared' && g.workspaceId !== excludeId)
     .map(g => workspaceName(view.workspaces, g.workspaceId))
   if (view.sharing.external.includes(path)) owners.push(t('external'))
+  return owners
+}
+
+export function providers(t: Translate, view: WorkspaceDiscoveryView, path: string, excludeId?: string) {
+  const owners = confirmedProviders(t, view, path, excludeId)
   const legacy = view.directories.find(d => d.path === path && d.aliases.length)
   if (legacy) owners.push(t(legacy.status === 'ready' ? 'legacyActive' : 'legacyPaused'))
   return owners
+}
+
+export function shareNotice(t: Translate, preview: WorkspaceDiscoveryView) {
+  return stack(note(t('shareImpact')), note(t(preview.sharing.desktop?.enabled ? 'desktopShareOn' : 'desktopShareOff')),
+    note(t('shareLimits')))
 }
 
 interface ChoiceProps {

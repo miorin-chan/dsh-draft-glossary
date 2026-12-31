@@ -228,6 +228,104 @@ test('scope follows IDs across shared and reordered roots, filters before mergin
   }
 })
 
+const correction = (from: string, to: string) => ({ from, to, evidence: 'user', dictation: true })
+const ordinary = { sessionId: '', acronyms: false, references: false, dictation: true } as const
+const speech = { ...ordinary, desktop: true } as const
+
+test('desktop consent follows confirmed sources and exceptions across updates without changing workspace grants', async t => {
+  const project = tempDir(t, 'desktop-project-')
+  const local = tempDir(t, 'desktop-local-')
+  const external = tempDir(t, 'desktop-external-')
+  const pending = tempDir(t, 'desktop-legacy-')
+  writePlan(project, {
+    rules: [correction('米奥林', 'Miorin'), correction('Paint   Class', 'Session'), { from: 'Manual', to: 'Review' }],
+    selected: ['Miorin'], examples: [{ text: '米奥林的桌面输入。', pinned: true }],
+  })
+  writePlan(local, { rules: [correction('本区', '本地')] })
+  writePlan(pending, { rules: [correction('旧项', '待核对')] })
+  writePlan(external, { rules: [correction('五亿全书', '5e全书'), correction('paint class', 'Session')] })
+  const ctx = makeHostFixture(t, [
+    { id: 'a', title: 'A', path: project, extra: [local] },
+    { id: 'b', title: 'B', path: project },
+  ])
+  const sharing: Sharing = { version: 1, isolated: ['a'], external: [], pending: [pending], grants: [
+    { workspaceId: 'a', path: project, scope: 'shared' },
+    { workspaceId: 'a', path: local, scope: 'local' },
+  ] }
+  const store = openGlossary(ctx, { baseEnabled: false, sharing })
+  t.after(() => store.close())
+  const view = () => store.run({ action: 'listWorkspaces' }) as Promise<WorkspaceDiscoveryView>
+  const preview = () => store.run({ action: 'previewScope', workspaceId: null }) as Promise<ScopePreview>
+  const text = '米奥林，五亿全书，PAINT class，本区，旧项，Manual'
+  const hits = async () => (await store.resolve(speech, t.signal)).dictation!(text).map(match => match.to)
+  const initial = await view()
+  assert.deepEqual(initial.desktopTerms, [
+    { from: '米奥林', to: 'Miorin', key: '米奥林' },
+    { from: 'Paint   Class', to: 'Session', key: 'paint class' },
+  ])
+  assert.equal((await preview()).dictationCount, 0)
+  assert.deepEqual(await hits(), [])
+  const desktop = { enabled: true, exceptions: ['paint class'] }
+  const proposed = await store.run({ action: 'prepareSharing', sharing: { ...sharing, desktop } }) as WorkspaceDiscoveryView
+  assert.deepEqual(proposed.sharing.desktop, desktop)
+  assert.deepEqual(proposed.desktopTerms, initial.desktopTerms)
+  assert.deepEqual(await hits(), [])
+  sharing.desktop = desktop
+  assert.deepEqual(await hits(), ['Miorin'])
+  sharing.external.push(external)
+  const active = await store.resolve({ ...speech, references: true, examples: true }, t.signal)
+  assert.deepEqual(active.dictation!(text), [
+    { start: 0, end: 3, from: '米奥林', to: 'Miorin' },
+    { start: 4, end: 8, from: '五亿全书', to: '5e全书' },
+  ])
+  assert.deepEqual(active.references!.vocabulary, [])
+  assert.deepEqual(active.examples!.pinned, [])
+  assert.deepEqual(active.references!.match(text).map(rule => rule.to), ['Miorin', '5e全书', 'Session', '待核对', 'Review'])
+  assert.deepEqual((await view()).desktopTerms.map(term => term.key), ['米奥林', 'paint class', '五亿全书'])
+  assert.equal((await preview()).dictationCount, 2)
+  const other = await store.resolve({ ...ordinary, sessionId: 'session-b' }, t.signal)
+  assert.deepEqual(other.dictation!(text), [])
+  const owner = await store.resolve({ ...ordinary, sessionId: 'session-a' }, t.signal)
+  assert.deepEqual(owner.dictation!(text).map(match => match.to), ['Miorin', 'Session', '本地'])
+  desktop.enabled = false
+  assert.equal((await preview()).dictationCount, 0)
+  assert.deepEqual(await hits(), [])
+  assert.deepEqual((await view()).sharing.desktop?.exceptions, ['paint class'])
+  desktop.enabled = true
+  writePlan(external, { rules: [correction('米奥林', 'Other'), correction('五亿全书', 'Book')] })
+  assert.deepEqual(await hits(), ['Book'])
+  assert.deepEqual((await preview()).conflicts, [{ from: '米奥林', paths: [project, external] }])
+  assert.equal((await preview()).dictationCount, 1)
+  assert.deepEqual((await view()).desktopTerms.map(term => term.key), ['paint class', '五亿全书'])
+  sharing.grants[0].scope = 'local'
+  assert.deepEqual(await hits(), ['Other', 'Book'])
+  assert.deepEqual((await view()).sharing.desktop?.exceptions, ['paint class'])
+  sharing.external = []
+  assert.deepEqual(await hits(), [])
+  sharing.grants[0].scope = 'shared'
+  assert.deepEqual(await hits(), ['Miorin'])
+  desktop.exceptions = []
+  assert.deepEqual(await hits(), ['Miorin', 'Session'])
+})
+
+test('only explicit sessionless desktop dictation can use the desktop grant', async t => {
+  const project = tempDir(t, 'identity-')
+  writePlan(project, { rules: [correction('绘画', '会话')] })
+  const ctx = makeHostFixture(t, [{ id: 'a', title: 'A', path: project }])
+  const store = openGlossary(ctx, { baseEnabled: false, sharing: {
+    version: 1, grants: [], isolated: [], external: [project], pending: [], desktop: { enabled: true, exceptions: [] },
+  } })
+  t.after(() => store.close())
+  assert.deepEqual((await store.resolve(ordinary, t.signal)).dictation!('绘画'), [])
+  assert.deepEqual((await store.resolve(speech, t.signal)).dictation!('绘画'), [{ start: 0, end: 2, from: '绘画', to: '会话' }])
+  for (const invalid of [
+    { sessionId: 'unregistered' }, { sessionId: 'session-a' }, { workspaceId: 'a' }, { workspaceId: null },
+    { dictation: false }, { dictation: undefined }, { desktop: 'true' },
+  ]) {
+    await assert.rejects(store.resolve({ ...speech, ...invalid }, t.signal), { code: 'invalid' })
+  }
+})
+
 test('legacy aliases migrate together and never silently authorize a workspace sharing the same path', async t => {
   const dir = tempDir(t, 'owner-')
   const alias = join(tempDir(t, 'link-'), 'glossary')
@@ -316,4 +414,20 @@ test('the shipped schema distinguishes unmigrated paths from empty and invalid v
   assert.deepEqual(await inspect({ paths, sharing: empty }), [])
   await assert.rejects(inspect({ paths, sharing: { ...empty, isolated: ['bad id'] } }), { code: 'invalid' })
   assert.throws(() => Config({ paths, sharing: { ...empty, version: 2 } }), /sharing/)
+  const desktop = { enabled: false, exceptions: ['paint class', '绘画'] }
+  const config = Config({ paths, sharing: { ...empty, desktop } })
+  const store = openGlossary(ctx, config)
+  t.after(() => store.close())
+  const result = await store.run({ action: 'listWorkspaces' }) as WorkspaceDiscoveryView
+  assert.deepEqual(result.sharing, { ...empty, desktop })
+  await assert.rejects(inspect({ paths, sharing: { ...empty, desktop: null } }), { code: 'invalid' })
+  for (const bad of [{}, { enabled: true }, { enabled: 1, exceptions: [] }, { enabled: true, exceptions: [false] }]) {
+    assert.throws(() => Config({ paths, sharing: { ...empty, desktop: bad } }), /sharing/)
+  }
+  for (const exceptions of [['Paint Class'], ['paint   class'], [''], ['a\nb'], ['bad!']]) {
+    await assert.rejects(inspect({ paths, sharing: { ...empty, desktop: { enabled: true, exceptions } } }), { code: 'invalid' })
+  }
+  await assert.rejects(store.run({ action: 'prepareSharing', sharing: {
+    ...empty, desktop: { enabled: true, exceptions: ['绘画', '绘画'] },
+  } }), { code: 'duplicate' })
 })

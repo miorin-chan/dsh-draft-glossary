@@ -21,7 +21,10 @@ export type { GlossaryHostConfig } from './authorizations.js'
 export type { GlossaryVersion, ResolvedGlossary }
 
 type DictationMatch = Pick<TermMatch, 'start' | 'end' | 'from' | 'to'>
-export type GlossaryRequest = BaseRequest & { dictation?: boolean }
+export type GlossaryRequest = BaseRequest & (
+  | { desktop?: never; dictation?: boolean }
+  | { desktop: true; sessionId: ''; workspaceId?: never; dictation: true }
+)
 export type GlossaryViews = BaseViews & { readonly dictation?: (text: string) => readonly DictationMatch[] }
 
 declare module '@deepseek-ai/cordis' {
@@ -57,11 +60,11 @@ async function workspaceFor(ctx: Membership, value: unknown) {
   return entries[0]?.id ?? null
 }
 
-function dictationView(index: CompiledTerms, keys?: ReadonlySet<string>) {
-  if (!keys?.size) return () => []
+function dictationView(index: CompiledTerms, keys: ReadonlySet<string>, source: 'workspace' | 'global') {
+  if (!keys.size) return () => []
   // Scan all layers first so masks, cycles and longer phrases still reserve their spans.
   return (text: string) => index.scan(text).matches
-    .filter(hit => hit.source === 'workspace' && keys.has(termKey(hit.from)))
+    .filter(hit => hit.source === source && keys.has(termKey(hit.from)))
     .map(({ start, end, from, to }) => ({ start, end, from, to }))
 }
 
@@ -70,16 +73,18 @@ export function openGlossary(ctx: Membership, config: GlossaryHostConfig = {}): 
   const sources = createSources(ctx.workspaceRegistry)
   const lifetime = new AbortController()
 
-  function read(workspaceId: string | null) {
+  function read(workspaceId: string | null, desktop = false) {
     const { baseEnabled, sharing } = currentSettings(ctx.workspaceRegistry, config)
-    const state = sources.resolve(sharing, workspaceId, baseEnabled ? base.rules : [])
+    const grant = desktop && workspaceId === null && sharing.desktop?.enabled ? sharing.desktop : undefined
+    const state = sources.resolve(sharing, workspaceId, baseEnabled ? base.rules : [], grant ? 'desktop' : 'workspace')
+    if (grant) for (const key of grant.exceptions) state.dictationKeys.delete(key)
     const stamps = state.sources.map(({ path, scope, legacy, plan }) => [path, scope, legacy, plan.stamp])
     const version = JSON.stringify([workspaceId, baseEnabled ? base.info.name : '', stamps])
     return { ...state, baseEnabled, version }
   }
 
   function preview(workspaceId: string | null): ScopePreview {
-    const state = read(workspaceId)
+    const state = read(workspaceId, workspaceId === null)
     const pinnedCount = state.workspaceExamples.filter(item => item.pinned).length
     return {
       baseEnabled: state.baseEnabled,
@@ -93,20 +98,23 @@ export function openGlossary(ctx: Membership, config: GlossaryHostConfig = {}): 
     }
   }
 
-  async function resolveScope(sessionId: unknown, id: unknown, signal: AbortSignal) {
+  async function resolveScope(sessionId: unknown, id: unknown, signal: AbortSignal, desktop = false) {
     // Standalone editors explicitly choose a registered workspace or global.
     const workspaceId = sessionId === '' ? (id === undefined ? null : id) : await workspaceFor(ctx, sessionId)
     if (workspaceId !== null && !validId(workspaceId)) fail('invalid')
     if (id !== undefined && workspaceId !== id) fail('changed')
     signal.throwIfAborted()
     lifetime.signal.throwIfAborted()
-    return { workspaceId, ...read(workspaceId) }
+    return { workspaceId, ...read(workspaceId, desktop) }
   }
 
   async function resolve(request: GlossaryRequest, signal: AbortSignal): Promise<GlossaryViews> {
-    const { sessionId, workspaceId, acronyms, references, examples, dictation } = request
+    const { sessionId, workspaceId, acronyms, references, examples, dictation, desktop } = request
     signal.throwIfAborted()
-    const state = await resolveScope(sessionId, workspaceId, signal)
+    if (desktop !== undefined && (desktop !== true || sessionId !== '' || workspaceId !== undefined || dictation !== true)) {
+      fail('invalid')
+    }
+    const state = await resolveScope(sessionId, workspaceId, signal, desktop)
     const { baseEnabled, rules } = state
     const views: GlossaryViews = examples
       ? { examples: exampleReferences(state.globalExamples, state.workspaceExamples, []) } : {}
@@ -117,7 +125,7 @@ export function openGlossary(ctx: Membership, config: GlossaryHostConfig = {}): 
       ...views,
       ...(acronyms && { acronyms: acronymView(rules, baseEnabled, index.cycles, text => index.scan(text).ranges) }),
       ...(references && { references: personalReferences(index, vocabulary) }),
-      ...(dictation === true && { dictation: dictationView(index, state.dictationKeys) }),
+      ...(dictation === true && { dictation: dictationView(index, state.dictationKeys, desktop ? 'global' : 'workspace') }),
     })
   }
 

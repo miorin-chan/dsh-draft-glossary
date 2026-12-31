@@ -5,7 +5,7 @@ import type { GrantScope, WorkspaceDiscoveryView, WorkspaceInfo } from './sharin
 import { grantFor, legacyGroups, withExternal, withGrant } from './sharing-draft.js'
 import { reject, type Prepared } from './workspace-form.js'
 import {
-  action, actions, conflict, directoryFacts, feedback, list, note, overflow, providers, stack, workspaceName, type PanelProps,
+  action, actions, conflict, directoryFacts, feedback, list, note, overflow, providers, shareNotice, stack, workspaceName, type PanelProps,
 } from './workspace-ui.js'
 
 type Change = { kind: 'workspace'; workspaceId: string; path: string; scope: GrantScope | 'off' }
@@ -100,7 +100,7 @@ function useDirectoryReview(props: DirectoryProps, onSaved?: () => void) {
       !owner && preview.workspaces.filter(ws => ws.paths.includes(path)).map(ws => h('div', { key: ws.id },
         note(workspaceName(preview.workspaces, ws.id)),
         action(ui, t('goManage'), () => manage(ws.id), { disabled: !!editor.busy }))),
-      note(t('shareImpact')), note(t('shareLimits'))))
+      shareNotice(t, preview)))
   }
   return { start, confirmation, reviewing: !!review?.plan, target: review?.target }
 }

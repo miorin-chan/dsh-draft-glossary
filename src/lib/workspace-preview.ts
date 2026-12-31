@@ -60,7 +60,7 @@ export function Sources(props: PreviewProps) {
         }),
         result.conflicts.length > 0 && note(h('strong', null, t('conflicts')),
           result.conflicts.map(({ from, paths }) => h('div', { key: from }, `${from} · ${paths.join(' · ')}`))),
-        workspaceId !== null && note(capabilities(t, result)),
+        note(workspaceId === null ? t('desktopCount', { count: result.dictationCount }) : capabilities(t, result)),
         workspaceId !== null && overflow(t, view, [workspaceId]),
         note(t('dynamic', { count: result.dynamicCount })), note(t('previewHint')))
 

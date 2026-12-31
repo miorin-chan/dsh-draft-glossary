@@ -3,6 +3,7 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { KnobRow, KnobsPanel } from '@miorin/dsh-plugin-knobs-ui'
 import type { GlossaryConfig } from './glossary.js'
 import { legacyGroups } from './sharing-draft.js'
+import { DesktopDictation } from './workspace-desktop.js'
 import { ExternalDirectories, WorkspaceManager } from './workspace-directories.js'
 import { useWorkspaceForm } from './workspace-form.js'
 import { Migration } from './workspace-migration.js'
@@ -75,6 +76,7 @@ function Directories(props: PanelProps) {
       title: t('pending'), description: t('pendingSummary', { active, paused: pending.length - active }),
       control: action(ui, t('review'), () => reviewLegacy(), { disabled: !!editor.busy }),
     }),
+    h(DesktopDictation, props),
     h(WorkspaceList, { ...props, manage }),
     h(ExternalDirectories, { ...props, manage, reviewLegacy }),
     sources || h(KnobRow, { title: t('desktop'), control: action(ui, t('inspectSources'), () => setScope(null)) }))

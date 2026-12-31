@@ -15,6 +15,10 @@ const sharing = Schema.union([Schema.object({
   isolated: Schema.array(Schema.string()).required(),
   external: Schema.array(Schema.string()).required(),
   pending: Schema.array(Schema.string()).required(),
+  desktop: Schema.union([Schema.object({
+    enabled: Schema.boolean().required(),
+    exceptions: Schema.array(Schema.string().required()).required(),
+  })]),
 })])
 
 export const Config = Schema.object({

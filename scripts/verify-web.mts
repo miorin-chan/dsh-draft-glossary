@@ -5,6 +5,7 @@ import { clickControl, openPackage, packageDetail, q } from '../../../packages/d
 import { runDisposableWebProfile } from '../../../tools/dsh-web-drive/lib/harness.mts'
 import { assertNoPageErrors, byLabel, bySel, byText, dismissWelcomeNotice, sleep } from '../../../tools/dsh-web-drive/lib/page.mts'
 import { glossaryLabels, glossaryText } from '../lib/glossary-labels.js'
+import type { Sharing } from '../src/lib/sharing.js'
 
 const plugin = '@miorin/dsh-draft-glossary'
 const detail = packageDetail(plugin)
@@ -12,12 +13,44 @@ const panel = `${detail} .draft-glossary-panel`
 const dark = process.argv.includes('--dark')
 const english = process.argv.includes('--english')
 const legacy = process.argv.includes('--legacy')
+const desktop = process.argv.includes('--desktop')
+assert.ok(!(desktop && legacy), 'Run --desktop and --legacy with separate profiles')
 const shotsIndex = process.argv.indexOf('--shots')
 const shots = shotsIndex !== -1 ? resolve(process.argv[shotsIndex + 1]) : undefined
 if (shots) {
   await mkdir(shots, { recursive: true })
   console.log('Screenshots', shots)
 }
+
+function desktopFolders(workspace: string) {
+  return {
+    external: join(workspace, '..', 'Standalone'),
+    pending: join(workspace, '..', 'Pending'),
+    added: join(workspace, '..', 'AnotherSharedFolder'),
+  }
+}
+
+// Start with confirmed global grants from before desktop dictation was available.
+async function seedDesktop(home: string, workspace: string): Promise<Sharing> {
+  const storage = JSON.parse(await readFile(join(home, 'storages/workspace.json'), 'utf8'))
+  const workspaceId = storage.global.defaultWorkspaceId
+  assert.ok(workspaceId)
+  const { external, pending, added } = desktopFolders(workspace)
+  async function correction(folder: string, from: string, to: string) {
+    const dir = join(folder, '.dsh/glossary-extract')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'plan.json'), JSON.stringify({ rules: [{ from, to, evidence: 'user', dictation: true }] }))
+  }
+  await correction(workspace, '绘画', '会话')
+  await correction(external, 'Side By', 'Sideby')
+  await correction(pending, '发板', '发版')
+  await correction(added, '五亿全书', '5e全书')
+  return {
+    version: 1, grants: [{ workspaceId, path: workspace, scope: 'shared' }],
+    external: [external], pending: [pending], isolated: [],
+  }
+}
+
 await runDisposableWebProfile({
   prefix: 'dsh-terms-',
   plugins: [resolve(import.meta.dirname, '..')],
@@ -27,16 +60,20 @@ await runDisposableWebProfile({
   locale: english ? 'en' : 'zh',
   viewport: { width: 1200, height: 860, deviceScaleFactor: 1 },
   checkErrors: false,
-  environment: legacy ? {
+  environment: legacy || desktop ? {
     async seed({ home, workspace }) {
       // The harness owns this disposable profile and deletes it after the test.
+      const path = await realpath(workspace)
+      const setting = desktop
+        ? `sharing: ${JSON.stringify(await seedDesktop(home, path))}`
+        : `paths: [${JSON.stringify(path)}]`
       await appendFile(join(home, 'profiles/web/cordis.patch.yml'), [
         '- id: dsh-draft-glossary', "  name: '@miorin/dsh-draft-glossary'", '  config:',
-        `    paths: [${JSON.stringify(await realpath(workspace))}]`, '',
+        `    ${setting}`, '',
       ].join('\n'))
     },
   } : undefined,
-  setup: async ({ workspace }) => {
+  setup: desktop ? undefined : async ({ workspace }) => {
     await writeFile(join(workspace, 'github.md'), 'sample')
     await mkdir(join(workspace, '.dsh/glossary-extract'), { recursive: true })
     await writeFile(join(workspace, '.dsh/glossary-extract/plan.json'), JSON.stringify({
@@ -55,13 +92,127 @@ await runDisposableWebProfile({
     const click = async (expr: string) => { await page.waitFor(`Boolean(${expr})`, 6000); await page.click(expr) }
     await dismissWelcomeNotice(page, { readySelector: editor + '[contenteditable=true][data-lexical-editor]', settleMs: 1200 })
     await wait(editor + '[contenteditable=true][data-lexical-editor]')
-    if (legacy) {
-      const labels = glossaryLabels[locale]
-      const translate = glossaryText(locale)
-      const settings = () => readFile(join(home, 'profiles/web/cordis.patch.yml'), 'utf8')
+    const labels = glossaryLabels[locale]
+    const translate = glossaryText(locale)
+    const settings = () => readFile(join(home, 'profiles/web/cordis.patch.yml'), 'utf8')
+    const act = (label: string, scope = panel) => clickControl(page, byText(label, `${scope} button`), label)
+    const shows = (text: string, scope = panel) => page.waitFor(`${q(scope)}?.innerText.includes(${JSON.stringify(text)})`)
+    const shot = async (kind: string) => { if (shots) await page.shot(join(shots, `${kind}.png`)) }
+    const fits = async (selector: string) => {
+      assert.ok(await page.eval(`((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)(${q(selector)})`),
+        `Horizontal overflow in ${selector}`)
+    }
+    const narrow = () => page.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+    })
+    if (desktop) {
       const initial = await settings()
-      const act = (label: string) => clickControl(page, byText(label, `${panel} button`), label)
-      const shows = (text: string) => page.waitFor(`${q(panel)}?.innerText.includes(${JSON.stringify(text)})`)
+      const { external, pending, added } = desktopFolders(workspace)
+      const row = `${panel} [data-desktop-dictation]`
+      const dialog = '.draft-glossary-dialog'
+      const term = `${dialog} [data-term-key="side by"]`
+      const toggle = `${term} [role=switch]`
+      const countLabel = (count: number) => translate('desktopCount', { count })
+      const closed = () => page.waitFor(`!${q(dialog)}`)
+      const capture = async (name: string, target: string) => {
+        if (!shots) return
+        await page.eval(`(${target}).scrollIntoView({block:'center', behavior:'instant'})`)
+        await page.waitFor(`(${target}).getAnimations({subtree:true}).every(a => a.playState !== 'running')`)
+        await shot(`desktop-${name}`)
+      }
+      const preview = async (expected: number, screenshot = false) => {
+        await act(labels.inspectSources)
+        const close = byText(labels.closePreview, `${panel} button`)
+        // The settings summary and review dialog can show a different count.
+        const source = `(${close})?.closest('.knobs-item')`
+        await page.waitFor(`${source}?.innerText.includes(${JSON.stringify(labels.previewHint)})`)
+        const text = await page.eval(`${source}.innerText`)
+        assert.ok(text.includes(labels.desktop) && text.includes(countLabel(expected)), text)
+        if (screenshot) await capture('preview', source)
+        await act(labels.closePreview)
+      }
+      const review = async (label: string, suggestOnly: boolean) => {
+        await act(label, row)
+        await wait(toggle)
+        assert.equal(await page.eval(`${q(toggle)}.getAttribute('aria-checked')`), String(suggestOnly))
+        await shows(countLabel(suggestOnly ? 1 : 2), dialog)
+      }
+      const toggleException = async (remaining: number) => {
+        await clickControl(page, q(toggle), labels.desktopException)
+        await shows(countLabel(remaining), dialog)
+      }
+      const finish = async (label: string) => {
+        await act(label, dialog)
+        await closed()
+      }
+
+      await openPackage(page, plugin, locale)
+      await shows(labels.desktopEnable, row)
+      await preview(0)
+      assert.equal(await settings(), initial)
+      await review(labels.desktopEnable, false)
+      const text = await page.eval(`${q(dialog)}.innerText`)
+      for (const item of [
+        labels.desktopImpact, labels.desktopSources, labels.desktopTerms, labels.desktopExceptionHint,
+        workspace, external, '绘画 → 会话', 'Side By → Sideby',
+      ]) {
+        assert.ok(text.includes(item), item)
+      }
+      assert.ok(!text.includes(pending) && !text.includes('发板'))
+      assert.equal(await settings(), initial)
+      await toggleException(1)
+      assert.equal(await settings(), initial)
+      await capture('confirm', q(dialog))
+      await finish(labels.cancel)
+      assert.equal(await settings(), initial)
+
+      await review(labels.desktopEnable, false)
+      await finish(labels.desktopConfirm)
+      await shows(labels.desktopEnabled, row)
+      await preview(2)
+      await review(labels.manage, false)
+      await toggleException(1)
+      await finish(labels.confirmChange)
+      await preview(1)
+      const saved = await settings()
+      assert.ok(saved.includes('side by'))
+
+      await page.reload()
+      await openPackage(page, plugin, locale)
+      await shows(labels.desktopEnabled, row)
+      await narrow()
+      await preview(1, true)
+      await fits('html')
+      await fits(`${panel} .draft-glossary-list`)
+      await fits(row)
+      await capture('settings', q(row))
+      await review(labels.manage, true)
+      await fits(dialog)
+      await fits(`${dialog} .draft-glossary-dialog-content`)
+      await fits(term)
+      await capture('exception', q(dialog))
+      await toggleException(2)
+      await page.key('Escape')
+      await closed()
+      assert.equal(await settings(), saved)
+      await act(labels.disable, row)
+      await shows(labels.desktopEnable, row)
+      await preview(0)
+      await review(labels.desktopEnable, true)
+      await finish(labels.desktopConfirm)
+      await preview(1)
+
+      await page.typeInto(`${panel} input[aria-label=${JSON.stringify(labels.external)}]`, added)
+      await act(labels.addDirectory)
+      await shows(labels.desktopShareOn, dialog)
+      await fits(`${dialog} .draft-glossary-dialog-content`)
+      await capture('sharing', q(dialog))
+      await finish(labels.confirmShare)
+      await preview(2)
+      return
+    }
+    if (legacy) {
+      const initial = await settings()
       await openPackage(page, plugin, locale)
       await shows(labels.legacyActive)
       await act(labels.review)
@@ -103,19 +254,12 @@ await runDisposableWebProfile({
     await count(4)
     assert.equal(await draft(), text)
     assert.equal(await page.eval(`[...CSS.highlights.values()].at(-1).size`), 4)
-    const shot = async (kind: string) => { if (shots) await page.shot(join(shots, `${kind}.png`)) }
     const checkSharing = async () => {
-      const labels = glossaryLabels[locale]
-      const translate = glossaryText(locale)
       const counts = translate('wsCounts', { rules: 1, examples: 1 })
       const workspaceRow = `${panel} [data-workspace-id]`
       const folder = `${panel} [data-path]`
       const share = byText(labels.shared, `${folder} button`)
       const confirm = byText(labels.confirmShare, '[role=dialog] button')
-      const fits = async (selector: string) => {
-        assert.ok(await page.eval(`((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)(${q(selector)})`),
-          `Horizontal overflow in ${selector}`)
-      }
       await openPackage(page, plugin, locale)
       await wait(workspaceRow)
       const summary = await page.eval(`${q(panel)}.innerText`)
@@ -133,6 +277,7 @@ await runDisposableWebProfile({
       await page.waitFor(`(${confirm})?.closest('[role=dialog]')?.innerText.includes(${JSON.stringify(workspace)})`)
       const dialog = await page.eval(`(${confirm}).closest('[role=dialog]').innerText`)
       assert.ok(dialog.includes(counts) && dialog.includes(labels.shareImpact) && dialog.includes(labels.shareLimits))
+      assert.ok(dialog.includes(labels.desktopShareOff))
       await shot('sharing')
       await page.key('Escape')
       await page.waitFor(`!(${confirm}) && document.activeElement === (${share})`)
@@ -161,7 +306,7 @@ await runDisposableWebProfile({
       await page.waitFor(`document.body.innerText.includes('View user guide')`, 4000)
       return
     }
-    if (dark) await page.session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+    if (dark) await narrow()
     await sleep(300)
     await shot('composer')
     if (!dark) {

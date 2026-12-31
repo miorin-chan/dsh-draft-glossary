@@ -1,7 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { readVolatile, type VolatileLike } from '@miorin/dsh-plugin-knobs-ui/host'
-import { validId, validateWorkspacePaths, WORKSPACE_PATH_LIMIT } from './glossary.js'
+import { termKey } from '@miorin/text-morphisms/glossary'
+import { validId, validateSpellings, validateWorkspacePaths, WORKSPACE_PATH_LIMIT } from './glossary.js'
 import { isSharing, type Sharing, type WorkspaceInfo } from './sharing.js'
 import { normalizeWorkspacePath } from './workspace-plans.js'
 
@@ -31,7 +32,12 @@ export function workspaceDirectory(registry: Registry, id: string): WorkspaceInf
 
 export function checkSharing(value: unknown): Sharing {
   if (!isSharing(value) || !value.isolated.every(validId)) fail('invalid')
-  const { grants, external, pending, isolated } = value
+  const { grants, external, pending, isolated, desktop } = value
+  if (desktop) {
+    // Exceptions may span multiple plans and outlive a removed directory.
+    validateSpellings(desktop.exceptions, Infinity)
+    if (desktop.exceptions.some(key => key !== termKey(key))) fail('invalid')
+  }
   if (new Set(isolated).size !== isolated.length) fail('duplicate')
   const seen = new Set<string>()
   for (const { workspaceId, path } of grants) {

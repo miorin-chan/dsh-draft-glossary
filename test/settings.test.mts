@@ -41,6 +41,9 @@ test('eight locales share the same settings labels and placeholders, including r
     assert.deepEqual(templates(labels), templates(glossaryLabels.en), locale)
     const t = glossaryText(locale)
     assert.equal(t('glossCount', { count: 845 }), labels.glossCount.replace('{count}', '845'))
+    assert.match(t('desktopCount', { count: 0 }), /0/, locale)
+    assert.match(t('desktopCount', { count: 12 }), /12/, locale)
+    assert.notEqual(labels.desktopShareOn, labels.desktopShareOff, locale)
     assert.equal(t('wsCounts', { rules: 3, examples: 2 }), labels.wsCounts.replace('{rules}', '3').replace('{examples}', '2'))
     assert.equal(t('wsLimit', { limit: 64 }), labels.wsLimit.replace('{limit}', '64'))
   }
@@ -141,6 +144,13 @@ async function mountPanel(
     await React.act(async () => { target.click() })
   }
   const manage = (id: string) => click(labels.manage, element(`[data-workspace-id="${id}"]`))
+  const desktop = () => element('[data-desktop-dictation]')
+  const term = (key: string) => element<HTMLButtonElement>(`[data-term-key=${JSON.stringify(key)}] [role=switch]`)
+  async function toggleTerm(key: string) {
+    const node = term(key)
+    assert.ok(!node.disabled)
+    await React.act(async () => { node.click() })
+  }
   async function type(label: string, text: string) {
     const input = element<HTMLInputElement>(`input[aria-label="${label}"]`)
     await React.act(async () => {
@@ -153,8 +163,187 @@ async function mountPanel(
     assert.equal(config.listenerCount, 0)
     await mount()
   }
-  return { button, click, config, element, manage, reopen, requests, row, store, type, value }
+  return { button, click, config, desktop, element, manage, reopen, requests, row, store, term, toggleTerm, type, value }
 }
+
+function correction(from: string, to: string) {
+  return { from, to, evidence: 'user', dictation: true }
+}
+
+const desktopCount = (count: number) => glossaryText('zh')('desktopCount', { count })
+
+test('desktop review shows only confirmed sources, saves one consent and applies normalized exceptions', async t => {
+  const shared = tempDir(t, 'shared-')
+  const local = tempDir(t, 'local-')
+  const standalone = tempDir(t, 'standalone-')
+  const pending = tempDir(t, 'pending-')
+  writePlan(shared, { rules: [correction('DEV   Talk', 'DevTalk'), { from: 'SideBy', to: 'Sideby' }] })
+  writePlan(local, { rules: [correction('本区词', '本地词')] })
+  writePlan(standalone, { rules: [correction('绘画', '会话')] })
+  writePlan(pending, { rules: [correction('旧词', '新词')] })
+  const initial = sharing({
+    grants: [{ workspaceId: 'a', path: shared, scope: 'shared' }, { workspaceId: 'a', path: local, scope: 'local' }],
+    pending: [pending], external: [standalone], isolated: ['a'],
+  })
+  const { button, click, config, desktop, element, term, toggleTerm, value } = await mountPanel(t, [
+    { id: 'a', title: 'Alpha', paths: [shared, local] },
+  ], { baseEnabled: false, sharing: initial })
+  assert.ok(desktop().textContent?.includes(labels.off))
+  await click(labels.inspectSources)
+  const preview = () => button(labels.closePreview).closest('.knobs-item')!.textContent!
+  assert.ok(preview().includes(desktopCount(0)))
+  await click(labels.desktopEnable)
+  const dialog = element('[role=dialog]')
+  for (const part of [labels.desktopHint, labels.desktopImpact, labels.desktopSources, 'Alpha', shared, labels.external, standalone,
+    labels.desktopTerms, 'DEV   Talk → DevTalk', '绘画 → 会话', desktopCount(2)]) {
+    assert.ok(dialog.textContent?.includes(part), part)
+  }
+  for (const hidden of [local, pending, '本区词', '旧词', 'Sideby']) assert.ok(!dialog.textContent?.includes(hidden), hidden)
+  await toggleTerm('dev talk')
+  assert.ok(dialog.textContent?.includes(desktopCount(1)))
+  await click(labels.cancel, dialog)
+  assert.ok(!document.querySelector('[role=dialog]'))
+  assert.ok(document.activeElement === button(labels.desktopEnable))
+  assert.equal(config.writes.length, 0)
+  await click(labels.desktopEnable)
+  assert.equal(term('dev talk').getAttribute('aria-checked'), 'false')
+  await toggleTerm('dev talk')
+  await click(labels.desktopConfirm)
+  assert.equal(config.writes.length, 1)
+  const enabled = { ...initial, desktop: { enabled: true, exceptions: ['dev talk'] } }
+  assert.deepEqual(value(), { baseEnabled: false, sharing: enabled, paths: [] })
+  assert.ok(desktop().textContent?.includes(labels.desktopEnabled))
+  assert.ok(preview().includes(desktopCount(1)))
+  await click(labels.manage, desktop())
+  await toggleTerm('dev talk')
+  await click(labels.confirmChange)
+  assert.deepEqual(value().sharing?.desktop, { enabled: true, exceptions: [] })
+  assert.ok(preview().includes(desktopCount(2)))
+})
+
+test('disabling keeps exceptions until explicitly removed, even if the original source has gone', async t => {
+  const pending = tempDir(t, 'old-')
+  writePlan(pending, { rules: [correction('旧词', '新词')] })
+  const initial = sharing({ pending: [pending], desktop: { enabled: true, exceptions: ['绘画'] } })
+  const { click, desktop, element, reopen, row, term, toggleTerm, value } = await mountPanel(t, [], { sharing: initial })
+  await click(labels.disable, desktop())
+  assert.deepEqual(value().sharing, { ...initial, desktop: { enabled: false, exceptions: ['绘画'] } })
+  await reopen()
+  await click(labels.desktopEnable)
+  const dialog = element('[role=dialog]')
+  for (const part of [labels.desktopNoSources, labels.desktopEmpty, labels.desktopInactive]) {
+    assert.ok(dialog.textContent?.includes(part), part)
+  }
+  assert.equal(term('绘画').getAttribute('aria-checked'), 'true')
+  await toggleTerm('绘画')
+  assert.equal(term('绘画').getAttribute('aria-checked'), 'false')
+  await click(labels.desktopConfirm)
+  assert.deepEqual(value().sharing?.desktop, { enabled: true, exceptions: [] })
+  await click(labels.review)
+  await click(labels.keepExternal, row(pending))
+  await click(labels.previewChanges)
+  assert.ok(document.body.textContent?.includes(labels.desktopShareOn))
+  await click(labels.confirmList)
+  assert.deepEqual(value().sharing, sharing({ external: [pending], desktop: { enabled: true, exceptions: [] } }))
+  assert.ok(desktop().textContent?.includes(desktopCount(1)))
+})
+
+test('desktop confirmation rechecks changed terms and preserves the draft alongside concurrent edits', async t => {
+  const path = tempDir(t, 'updated-')
+  writePlan(path, { rules: [correction('绘画', '会话')] })
+  const initial = sharing({ external: [path] })
+  const { click, config, element, term, toggleTerm, value } = await mountPanel(t, [], { sharing: initial })
+  await click(labels.desktopEnable)
+  await toggleTerm('绘画')
+  writePlan(path, { rules: [correction('绘画', '新会话')] })
+  await click(labels.desktopConfirm)
+  assert.ok(element('[role=alert]').textContent?.includes(labels.conflict))
+  assert.equal(config.writes.length, 0)
+  await click(labels.reviewAgain)
+  assert.ok(element('[role=dialog]').textContent?.includes('绘画 → 新会话'))
+  assert.equal(term('绘画').getAttribute('aria-checked'), 'true')
+  const revoked = sharing({ desktop: { enabled: false, exceptions: ['保留'] } })
+  await React.act(async () => { config.publish({ value: { sharing: revoked }, revision: 8 }) })
+  assert.ok(element('[role=alert]').textContent?.includes(path))
+  await click(labels.reviewAgain)
+  assert.ok(!element('[role=dialog]').textContent?.includes(path))
+  await click(labels.desktopConfirm)
+  assert.equal(config.writes.length, 1)
+  assert.equal(config.writes[0].expectedRevision, 8)
+  assert.deepEqual(value().sharing, sharing({ desktop: { enabled: true, exceptions: ['保留', '绘画'] } }))
+})
+
+test('desktop review can retry a failed reload after a concurrent opt-out without silently re-enabling', async t => {
+  const path = tempDir(t, 'desktop-reload-')
+  writePlan(path, { rules: [correction('绘画', '会话')] })
+  const initial = sharing({ external: [path], desktop: { enabled: true, exceptions: ['绘画'] } })
+  const { click, config, desktop, element, store, term, toggleTerm, value } = await mountPanel(t, [], { sharing: initial })
+  await click(labels.manage, desktop())
+  await toggleTerm('绘画')
+  const run = store.run.bind(store)
+  t.mock.method(store, 'run', async (input: { action: string }, signal?: AbortSignal) => {
+    if (input.action === 'listWorkspaces') throw Object.assign(new Error('unavailable'), { code: 'unavailable' })
+    return run(input, signal)
+  }, { times: 1 })
+  const optedOut = { ...initial, desktop: { enabled: false, exceptions: ['绘画'] } }
+  await React.act(async () => { config.publish({ value: { sharing: optedOut }, revision: 8 }) })
+  const dialog = element('[role=dialog]')
+  assert.ok(dialog.textContent?.includes(labels.glossUnavailable))
+  await click(labels.glossReload, dialog)
+  await click(labels.reviewAgain, dialog)
+  assert.equal(term('绘画').getAttribute('aria-checked'), 'false')
+  assert.ok(dialog.textContent?.includes(labels.desktopConfirm))
+  const close = element<HTMLButtonElement>(`[role=dialog] button[aria-label="${labels.cancel}"]`)
+  await React.act(async () => { close.click() })
+  assert.ok(!document.querySelector('[role=dialog]'))
+  assert.equal(config.writes.length, 0)
+  assert.deepEqual(value().sharing, optedOut)
+})
+
+test('long desktop lists search both spellings without narrowing the consent or losing hidden edits', async t => {
+  const path = tempDir(t, 'terms-')
+  writePlan(path, { rules: Array.from({ length: 60 }, (_, i) => correction(`Input${i}`, `Output${i}`)) })
+  const { click, desktop, element, toggleTerm, type, value } = await mountPanel(t, [], { sharing: sharing({ external: [path] }) })
+  await click(labels.desktopEnable)
+  const rows = () => document.querySelectorAll('[data-term-key]').length
+  assert.ok(rows() < 60)
+  await click(labels.desktopMore)
+  assert.equal(rows(), 60)
+  await type(labels.desktopSearch, 'OUTPUT54')
+  assert.equal(rows(), 1)
+  await toggleTerm('input54')
+  await type(labels.desktopSearch, 'input24')
+  assert.equal(rows(), 1)
+  assert.ok(element('[role=dialog]').textContent?.includes(desktopCount(59)))
+  await click(labels.desktopConfirm)
+  assert.deepEqual(value().sharing?.desktop, { enabled: true, exceptions: ['input54'] })
+
+  // A shorter replacement list has no search box. An old filter must not hide its new entries.
+  await click(labels.manage, desktop())
+  await type(labels.desktopSearch, 'input24')
+  writePlan(path, { rules: [correction('Fresh', 'Result')] })
+  await click(labels.confirmChange)
+  await click(labels.reviewAgain)
+  assert.ok(!document.querySelector(`input[aria-label="${labels.desktopSearch}"]`))
+  assert.ok(element('[role=dialog]').textContent?.includes('Fresh → Result'))
+})
+
+test('unusable desktop candidates prevent review instead of silently widening consent', async t => {
+  const { click, config, element, store } = await mountPanel(t, [])
+  const run = store.run.bind(store)
+  const term = { from: 'Source', to: 'Target', key: 'source' }
+  let desktopTerms: unknown
+  t.mock.method(store, 'run', async (input: { action: string }, signal?: AbortSignal) => {
+    const result = await run(input, signal)
+    return input.action === 'prepareSharing' ? { ...result, desktopTerms } : result
+  })
+  for (desktopTerms of [undefined, [term, term], [{ ...term, key: 'wrong' }], [{ ...term, to: '' }]]) {
+    await click(labels.desktopEnable)
+    assert.ok(!document.querySelector('[role=dialog]'))
+    assert.ok(element('[role=alert]').textContent?.includes(labels.glossUnavailable))
+  }
+  assert.equal(config.writes.length, 0)
+})
 
 test('workspace grants inspect only the chosen folder and require separate confirmation to share', async t => {
   const main = tempDir(t, 'project-')
@@ -183,7 +372,7 @@ test('workspace grants inspect only the chosen folder and require separate confi
 
   await click(labels.shared, row(extra))
   const dialog = element('[role=dialog]')
-  for (const detail of ['Project', extra, labels.shareImpact, labels.shareLimits]) {
+  for (const detail of ['Project', extra, labels.shareImpact, labels.shareLimits, labels.desktopShareOff]) {
     assert.ok(dialog.textContent?.includes(detail), detail)
   }
   await click(labels.cancel, dialog)

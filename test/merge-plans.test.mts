@@ -86,6 +86,21 @@ test('dictation follows surviving workspace corrections and excludes masks, conf
   ])
 })
 
+test('pending declarations can still mask or conflict with desktop corrections but never grant one', () => {
+  const sources = [
+    source('/shared', 'global', { rules: [
+      correction('Keep', 'Allowed'), correction('Hide', 'Hidden'), correction('Split', 'First'),
+      correction('Start', 'End'), rule('Manual', 'View'),
+    ] }),
+    source('/pending', 'global', { rules: [
+      rule('Hide', null), rule('Split', 'Second'), rule('End', 'Start'), correction('Manual', 'View'),
+    ] }, true),
+  ]
+  for (const order of [sources, sources.toReversed()]) {
+    assert.deepEqual(mergePlans([], order, 'desktop').dictationKeys, new Set(['keep']))
+  }
+})
+
 test('the eight vocabulary slots use grant order and normalized keys including allowCollision targets', () => {
   const vocabulary = (path: string, selected: string[]) => source(path, 'workspace', {
     rules: selected.map(word => ({ ...rule(word, word), allowCollision: true })), selected,

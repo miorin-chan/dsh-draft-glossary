@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import type { Rule } from '@miorin/text-morphisms/glossary'
+import { termKey, type Rule } from '@miorin/text-morphisms/glossary'
 import { checkSharing, fail, workspaceDirectory } from './authorizations.js'
 import { mergePlans } from './merge-plans.js'
 import type { DirectoryInfo, Sharing, WorkspaceDiscoveryView } from './sharing.js'
@@ -45,7 +45,9 @@ export function createSources(registry: Registry) {
 
   // Filter before reading the filesystem. Paths in a non-receiving workspace
   // must not even be consulted for conflicts or for glossary version checks.
-  function resolve(sharing: Sharing, id: string | null, base: readonly Rule[]) {
+  function resolve(
+    sharing: Sharing, id: string | null, base: readonly Rule[], dictation: 'workspace' | 'desktop' = 'workspace',
+  ) {
     const workspace = id !== null ? registry.get(id as WorkspaceId) : undefined
     if (id !== null && !workspace) fail('changed')
     const receive = id === null || !sharing.isolated.includes(id)
@@ -67,7 +69,7 @@ export function createSources(registry: Registry) {
     }
     const sources = [...active.values()]
     const merged = mergePlans(base, sources.flatMap(({ path, scope, legacy, plan }) =>
-      plan.ready ? [{ path, scope, legacy, plan }] : []))
+      plan.ready ? [{ path, scope, legacy, plan }] : []), dictation)
     return { ...merged, sources }
   }
 
@@ -104,12 +106,18 @@ export function createSources(registry: Registry) {
       for (const path of paths) if (aliases.has(path)) fail('duplicate')
     }
     const directories = [...all].map(path => describe(path, cache.read(path), aliases.get(path)))
+    const { rules, dictationKeys } = resolve(sharing, null, baseRules, 'desktop')
+    const desktopTerms = rules.flatMap(({ from, to, source }) => {
+      if (source !== 'global' || to === null) return []
+      const key = termKey(from)
+      return dictationKeys.has(key) ? [{ from, to, key }] : []
+    })
     const overflow = workspaces.flatMap(ws => {
       if (grants.filter(g => g.workspaceId === ws.id).length + Number(pending.includes(ws.paths[0])) < 2) return []
       const { overflow } = resolve(sharing, ws.id, baseRules)
       return overflow.selected.length || overflow.pinned.length ? [{ workspaceId: ws.id, ...overflow }] : []
     })
-    return { base, workspaces, directories, sharing, overflow }
+    return { base, workspaces, directories, sharing, desktopTerms, overflow }
   }
 
   return { inspect, discover, resolve }

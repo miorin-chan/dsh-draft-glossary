@@ -10,6 +10,7 @@ export interface Sharing {
   isolated: string[]
   external: string[]
   pending: string[]
+  desktop?: { enabled: boolean; exceptions: string[] }
 }
 
 export interface WorkspaceInfo {
@@ -36,6 +37,7 @@ export interface WorkspaceDiscoveryView {
   sharing: Sharing
   workspaces: WorkspaceInfo[]
   directories: DirectoryInfo[] // Authorized and pending directories only.
+  desktopTerms: { from: string; to: string; key: string }[] // Before consent and per-key exceptions.
   overflow: { workspaceId: string; selected: string[]; pinned: string[] }[]
 }
 
@@ -59,6 +61,8 @@ export function strings(value: unknown): value is string[] {
 
 export function isSharing(value: unknown): value is Sharing {
   return record(value) && value.version === 1 && strings(value.isolated)
+    && (value.desktop === undefined || (record(value.desktop)
+      && typeof value.desktop.enabled === 'boolean' && strings(value.desktop.exceptions)))
     && strings(value.external) && strings(value.pending) && Array.isArray(value.grants)
     && value.grants.every(grant => record(grant)
       && typeof grant.workspaceId === 'string' && typeof grant.path === 'string'

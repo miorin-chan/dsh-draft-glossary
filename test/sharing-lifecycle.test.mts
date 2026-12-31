@@ -110,6 +110,7 @@ test('a resource removal survives immediate re-addition and a revision conflict 
     state.value.sharing.grants.push(added)
     state.value.sharing.external = []
     state.value.sharing.isolated.push('b')
+    state.value.sharing.desktop = { enabled: false, exceptions: ['绘画'] }
   }
   change('a', '/offline')
   change('a', '/both', '/offline', '/added')
@@ -117,6 +118,7 @@ test('a resource removal survives immediate re-addition and a revision conflict 
   assert.deepEqual(writes.map(item => item.revision), [4, 5])
   assert.deepEqual(state.value.sharing, {
     ...sharing, grants: [other, local, added], external: [], isolated: ['a', 'c', 'b'],
+    desktop: { enabled: false, exceptions: ['绘画'] },
   })
 })
 

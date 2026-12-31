@@ -44,18 +44,24 @@ function mergeRules(base: readonly Rule[], sources: readonly PlanSource[]) {
 }
 
 // Sources already identify distinct readable directories in grant order.
-export function mergePlans(base: readonly Rule[], sources: readonly PlanSource[]) {
+export function mergePlans(
+  base: readonly Rule[], sources: readonly PlanSource[], dictation: 'workspace' | 'desktop' = 'workspace',
+) {
   const { rules, conflicts, masked } = mergeRules(base, sources)
   const workspace = sources.filter(source => source.scope === 'workspace')
   const global = sources.filter(source => source.scope === 'global')
-  const needsCycles = workspace.some(({ plan }) => plan.selected.length || plan.dictationKeys.size)
+  const corrections = dictation === 'desktop' ? global.filter(source => !source.legacy) : workspace
+  const needsCycles = workspace.some(({ plan }) => plan.selected.length)
+    || corrections.some(({ plan }) => plan.dictationKeys.size)
   const cycles = needsCycles ? cycleKeys(rules) : undefined
   const dictationKeys = new Set<string>()
-  const words = new Map<string, string>()
-  for (const { plan } of workspace) {
+  for (const { plan } of corrections) {
     for (const key of plan.dictationKeys) {
       if (!masked.has(key) && !cycles?.has(key)) dictationKeys.add(key)
     }
+  }
+  const words = new Map<string, string>()
+  for (const { plan } of workspace) {
     // allowCollision targets may intentionally have no matching rule.
     for (const word of plan.selected) {
       const key = termKey(word)

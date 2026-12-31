@@ -1,7 +1,7 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type * as ReactModule from 'react'
 import { fetchBridge } from '@miorin/dsh-http-bridge/client'
-import type { EffectiveRule } from '@miorin/text-morphisms/glossary'
+import { termKey, type EffectiveRule } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
 import type { GlossaryVersion, ResolvedGlossary } from './glossary.js'
 import { isSharing, record, strings, type DirectoryInfo, type ScopePreview, type Sharing, type WorkspaceDiscoveryView } from './sharing.js'
@@ -91,9 +91,21 @@ function directory(value: unknown): value is DirectoryInfo {
     && count(value.pinnedCount) && count(value.dictationCount)
 }
 
+function desktopTerms(value: unknown): value is WorkspaceDiscoveryView['desktopTerms'] {
+  if (!Array.isArray(value)) return false
+  const seen = new Set<string>()
+  for (const term of value) {
+    if (!record(term) || typeof term.from !== 'string' || !term.from.trim() || typeof term.to !== 'string' || !term.to.trim()
+      || term.key !== termKey(term.from) || seen.has(term.key)) return false
+    seen.add(term.key)
+  }
+  return true
+}
+
 function discovery(value: unknown): value is WorkspaceDiscoveryView {
   return record(value) && record(value.base) && typeof value.base.name === 'string' && count(value.base.count)
     && typeof value.base.updatedAt === 'string' && isSharing(value.sharing)
+    && desktopTerms(value.desktopTerms)
     && Array.isArray(value.directories) && value.directories.every(directory)
     && Array.isArray(value.workspaces) && value.workspaces.every(ws => record(ws) && typeof ws.id === 'string'
       && typeof ws.title === 'string' && strings(ws.paths) && ws.paths.length > 0)
