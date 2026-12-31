@@ -6,7 +6,12 @@ Bundle-specific rules for `@miorin/dsh-draft-glossary`, supplementing the enclos
 ## Scope
 
 This bundle checks drafts locally against the bundled offline base glossary
-and user-enabled `.dsh/glossary-extract/plan.json` files listed in `Config.paths`.
+and project files at `.dsh/glossary-extract/plan.json`.
+Resolve `Config.sharing` by workspace ID and physical directory.
+Keep outgoing grants independent of each workspace’s choice to receive shared glossaries.
+Read legacy `Config.paths` only when `Config.sharing` is absent.
+Keep unresolved paths in `sharing.pending`. Listing workspaces must not load unapproved plans.
+Keep sharing decisions in the settings flow. A plan cannot grant itself access to other workspaces.
 Keep transcription, glossary extraction, and model requests outside the bundle.
 See [integration](docs/INTEGRATION.md).
 

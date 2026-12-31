@@ -93,37 +93,82 @@ const views = await ctx.serial('miorin/glossary/resolve', {
 - `dictation` 只在实际听写时请求。`dictation(text)` 在本地扫描新识别的文字，按原文顺序返回每一处授权命中。
   `start`、`end` 是原文 UTF-16 左闭右开坐标，`from` 是对应原文，`to` 是替换内容。
   完整合并索引先处理长短语、屏蔽和循环，再按当前工作区明确标注的输入键筛选。
-  推断的分写形式不继承授权。当前工作区未启用或无授权规则时返回空数组。
+  推断的分写形式不继承授权。无本区授权规则时返回空数组。
   该视图不向模型发送文字或规则，也不授予外发权限。
 - `acronyms` 包含生效缩写、停用掩码和 `protectedRanges(text)`。
-  基础库开启时使用公共缩写、基础术语投影及已启用目录规则，关闭时仅用已启用目录规则。
+  基础库开启时使用公共缩写、基础术语投影及当前范围内的目录规则，关闭时仅用当前范围内的目录规则。
   按 `global`、`workspace` 的顺序交给 `@miorin/cs-ai-acronyms` 合并。
 - `references` 仅在用户开启额外参考时请求。
   `match(text)` 同步检查模型步实际输入，按规则去重后只取需修改的命中项。
-  `vocabulary` 仅在当前会话所属工作区也在 `Config.paths` 中时包含其 `selected` 词条（最多 8 个）。
+  `vocabulary` 按本区目录的启用顺序收集 `selected`，按 `termKey` 去重，排除循环和本区屏蔽的键，最多返回 8 个。
   两类结果都带来源。调用方负责外发授权、发送范围与容量取舍。
-- `examples` 独立按需请求。当前工作区在 `Config.paths` 中时保留最多 2 条 `pinned` 固定句，
-  其余已启用目录的例句一律作为动态句参与 `search(text)` 检索。
+- `examples` 独立按需请求。先处理本区目录，再处理全局来源，按 `exampleKey` 去重。
+  本区合计保留最多 2 条 `pinned` 固定句。
+  其余例句包括超额固定句和全局来源的固定句，都由 `search(text)` 按相关性检索，每次最多 3 条。
 
 会话所属工作区由 Host 判定，附带的 `workspaceId` 必须与会话一致。
-`workspaceRegistry` 未命中的会话须经 `sessionPersistence.stat` 确认为有效会话才按全局合并视角解析。
-独立编辑器用空 `sessionId` 和已注册的 `workspaceId`；未指定工作区时仅按全局合并视角解析，不导出随附词或固定句。
+`workspaceRegistry` 未命中时，先用 `sessionPersistence.stat` 确认会话存在，再次查询仍无所属工作区时使用全局范围。
+独立编辑器使用空 `sessionId`，指定工作区时传入已注册的 `workspaceId`。
+桌面等全局调用不导出随附词、固定句或自动纠错权限。
+身份无法核实或归属冲突时停止本次解析，避免用全局范围绕过接收选择。
 
 插件加载时注册事件，没有提供方时 `serial` 返回 `undefined`，调用方可使用公共目录。
-已注册但服务不可用、读取失败或作用域冲突时请求抛错。
-空目录是合法结果。调用方按取消信号结束当前操作。
+已注册但所需服务不可用时请求抛错。单个词库文件异常只暂停该来源。
+空词库是合法结果。调用方按取消信号结束当前操作。
 
 ## 配置与文件源
 
-插件不打开任何 `storageDomain`，也不提供在线词库更新、`draft_glossary` Agent 工具或听写候选收件箱。
-Host 仅导出两个 `.volatile()` 配置字段：
+插件不打开 `storageDomain`，也不提供在线词库更新、`draft_glossary` Agent 工具或听写候选收件箱。
+Host 的 `.volatile()` 字段中，`baseEnabled` 默认开启，
+单独控制内置离线基础词库（来源和许可见[第三方声明](../THIRD-PARTY-NOTICES.md)）。
+目录选择使用 `sharing?: Sharing`。
+仅当此字段尚未设置时，才读取旧字段 `paths: string[]`（默认 `[]`）。
 
-- `baseEnabled: boolean`（默认 `true`）：开关内置离线基础词库（来源和许可见[第三方声明](../THIRD-PARTY-NOTICES.md)）。
-- `paths: string[]`（默认 `[]`）：允许读取的目录路径（最多 64 个）。
+### 当前配置档的授权
 
-每次查询或版本校验都从磁盘 `stat` 对应目录的 `.dsh/glossary-extract/plan.json`，按 `mtimeMs` 与 `size` 命中内存缓存。
-文件变更或缺失会立刻改变 `version` 并让旧版 `check` 返回 `409`。
-解析 `plan.json` 时：
+类型定义见 [sharing.ts](../src/lib/sharing.ts)。
+`Sharing.version` 固定为 `1`，其余字段均为必填数组。
+
+| 字段 | 含义 |
+| --- | --- |
+| `grants` | 有序的 `{ workspaceId, path, scope }`。同一工作区与物理目录只能有一项。`local` 只在本区生效，`shared` 另向全局提供普通规则和动态例句 |
+| `isolated` | 关闭接收的工作区 ID，独立于授权列表。空列表表示全部接收 |
+| `external` | 不绑定工作区的独立共享目录，只提供全局能力 |
+| `pending` | 待核对的旧路径，保留旧版主目录匹配和全局屏蔽语义。设置界面只允许从旧列表迁入和逐步移除 |
+
+授权目录、独立目录和旧路径合计最多 64 个不同路径。
+Host 从工作区默认环境读取主目录和附加目录，按工作区 ID 和目录成员关系核对授权。
+标题、会话当前目录和路径前缀都不能确定归属。
+工作区被删除后，其授权和接收偏好不再生效。移出环境的授权目录不参与解析。
+这两项检查都不依赖清理操作已经写入配置。
+
+Host 在启动时检查已有的 `sharing`，并监听 `domain/changed` 中工作区删除和环境更新事件。
+清理只针对失效的工作区授权和接收偏好，保留 `external` 和 `pending`。
+目录离线、词库损坏或环境暂时无法读取，都不能作为工作区已删除的依据。
+工作区事件只在当前进程生效。插件停用期间，若同一工作区先移除目录又加回同一物理路径，启动时的目录清单看不出这段历史。
+此时原授权仍在，可从「管理」撤回。
+
+对每个接收方先筛选来源，再按物理目录去重。同一路径有本区授权和共享来源时保留本区权限。
+旧项以规范化原路径匹配主目录，保留原有本区能力。仅物理位置相同的别名不自动取得本区权限。
+除这些旧项外，全局来源在合并前去掉 `to: null` 屏蔽声明。
+同级冲突时该键的目标置空，阻止低优先级写法生效。预览只列出生效层的冲突及相关路径。
+用户可观察的结果见[合并规则与优先级](../DESIGN.md#合并规则与优先级)。
+
+### 读取词库
+
+Host 读取所需目录的 `.dsh/glossary-extract/plan.json`，复核物理目标，并按文件的 `ino`、
+`mtimeMs` 与 `size` 复用内存中的解析结果。
+`DirectoryInfo.status` 区分 `ready`、`missing`、`unreadable`、`invalid` 与 `changed`。
+`DirectoryInfo.stamp` 用于比较预览与提交时的文件状态，即使规则和例句数量未变也能识别文件更新。
+手动选择目录可解析路径别名，已保存的物理目录不能跟随链接切换到新的目标。
+格式无效的旧路径保留供移除，读取词库前即返回 `invalid`。
+
+客户端把 `resolve` 返回的 `version` 原样传给 `check`。
+该版本取决于当前工作区、基础库选择和筛选后各来源的路径、作用域、旧项标记及文件状态。
+被接收开关排除的来源不会影响本次版本校验。
+词库内容的版本、`Sharing.version` 和设置表单的修订号分别用于核对建议、识别配置格式和防止并发覆盖。
+
+单个文件还需符合以下约束。
 
 - `from === to && allowCollision === true` 的条目跳过自动大小写规则，但仍可作为 `selected` 目标。
 - `from !== to` 且去除空白后为 1–3 字纯汉字的别名必须带 `evidence: 'user' | 'candidate'`。
@@ -134,14 +179,47 @@ Host 仅导出两个 `.volatile()` 配置字段：
 - `selected` 至多 8 个，须在 `rules` 中声明过目标写法且不被同键其他规则覆盖。
 - `examples` 按规范化键去重，保留 `pinned: true`（最多 2 条）并经 `validateExamples` 校验。
 
-`POST /api/draft-glossary` 仅接受四类 JSON 请求：
+## 设置预览和保存
 
-| `action` | 行为 |
-| --- | --- |
-| `resolve` | 返回 `{ workspaceId, version, rules, baseEnabled }`。 |
-| `check` | 校验 `{ sessionId, workspaceId, version }`，过期返回 `409 changed`。 |
-| `listWorkspaces` | 返回 `{ base, added, recommended }`，供设置页展示基础库条数、已启用目录状态与推荐 DSH 工作区。 |
-| `validatePath` | 规范化路径并校验 `.dsh/glossary-extract/plan.json` 有效，缺失或非法返回 `400 missingPlan`。 |
+`POST /api/draft-glossary` 接受 JSON 对象。
+下列动作都只读，表中参数不含 `action`。
 
-设置页通过 DSH 原生 `configForms.get('dsh-draft-glossary')` 读写 `baseEnabled` 与 `paths`，
-保存后触发 `BroadcastChannel('dsh-draft-glossary')` 通知所有已挂载的输入框刷新。
+| `action` | 其他参数 | 返回结果 |
+| --- | --- | --- |
+| `resolve` | `sessionId`，可选 `workspaceId` | `{ workspaceId, version, rules, baseEnabled }` |
+| `check` | `sessionId`、`workspaceId`、`version` | `{ workspaceId, version }`，过期返回 `409 changed` |
+| `listWorkspaces` | 无 | `WorkspaceDiscoveryView`，列出全部工作区及目录，只加载已授权和待处理的词库 |
+| `inspectDirectory` | `path` | `DirectoryInfo`，返回所选目录的路径、状态、各项数量和屏蔽词 |
+| `prepareSharing` | `sharing` | 预检拟保存的完整授权，返回候选 `WorkspaceDiscoveryView`，包括各工作区超额的随附词和固定句 |
+| `previewScope` | `workspaceId`，桌面与全局传 `null` | `ScopePreview`，显示当前来源、状态、冲突和可用数量 |
+
+`listWorkspaces` 返回的 `sharing` 是 Host 规范化后的生效值。
+尚未迁移时，Host 将旧 `paths` 投影到 `pending`，打开设置不写入任何字段。
+工作区的 `paths` 则是环境目录，主目录排在首位。
+`directories` 中每项的 `aliases` 列出指向该目录的待处理旧路径。
+`previewScope` 的 `dynamicCount` 统计可检索的例句总数。
+预览不执行检索，也不请求模型。
+
+`prepareSharing` 复核工作区身份与目录归属，要求新增或扩大共享的目录有可用词库。
+同一物理目录的旧别名必须一起保留或一起移除，不能拆开迁移，也不能把新路径加入 `pending`。
+预检可能返回 `changed`、`limit`、`duplicate`、`missingPlan`、`unreadable`、`invalid` 或 `unavailable`。
+预检成功后仍需通过设置表单保存。
+
+设置页从 `configForms.get('dsh-draft-glossary')` 读取配置，在预检前固定表单修订号。
+用户确认范围、接收选择或迁移清单后，以该修订号调用一次 `ConfigForm.mutate`，同时提交以下两项。
+
+```ts
+[
+  { op: 'set', path: ['sharing'], value: next },
+  { op: 'set', path: ['paths'], value: [] },
+]
+```
+
+`next` 包含新版标记、全部授权、接收偏好和未处理的旧项。
+显式写入空数组可覆盖继承的旧列表。不要用 `unset` 恢复继承，也不要把本区目录反写到旧列表。
+即使新版授权为空或校验失败，也不回退读取旧列表。
+基础词库开关单独保存，迁移不修改该开关或其他设置。
+
+并发冲突时保留草稿，按当前配置重新核对。
+写入成功后刷新当前输入框，通过 `BroadcastChannel('dsh-draft-glossary')` 通知其他页面重新解析，消息里不带词库或草稿内容。
+以上确认流程适用于插件设置界面。直接编辑配置档不经过这些交互。
