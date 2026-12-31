@@ -7,8 +7,7 @@ You choose which draft suggestions to apply.
 
 ## Getting started
 
-Works in the native DeepSeek Harness composer and in ACP and Sideby Note text fields
-that mount the shared review factory.
+Check drafts in the native DeepSeek Harness composer, ACP, Sideby Note and the **Desktop input** floating editor.
 No microphone, speech plugin, or model is required.
 
 Run `pnpm install` in the source checkout to build, then add this directory
@@ -22,6 +21,11 @@ In the native composer you can also hover over the highlighted term.
 Each occurrence lets you **Accept** or **Ignore once**, or open the modal to batch-apply selected items.
 Capitalization fixes and standard acronym merges (such as `A P I → API`) are preselected.
 Closing the dialog keeps unapplied text unchanged.
+
+In **Desktop input**, click the **Term suggestions** count to review terms from several projects in the same draft.
+Use **Ignore once** for one occurrence or **Apply selected** to accept the changes you checked.
+The floating editor uses the base glossary when enabled and the global sources in this profile.
+You can switch apps without choosing a workspace.
 
 ## Enable your first workspace glossary
 
@@ -43,8 +47,10 @@ Its 845 offline rules cover the `github` example above.
 ## Sharing and receiving glossaries
 
 Choose **Share globally**, check the path and click **Confirm global sharing**.
-Desktop dictation and workspaces that receive shared glossaries in this profile can now match terms
+**Desktop input** and workspaces that receive shared glossaries can now match terms
 and retrieve examples from this folder.
+If [desktop dictation corrections](#correcting-dictation-automatically) are on,
+sharing also makes the folder’s approved corrections available for new desktop dictation.
 **Future edits to the glossary are shared too.** If you separately enable the relevant references
 in **Dictation refinement**, that step may send matches to the selected model.
 Sharing leaves model settings and recognition hints unchanged.
@@ -66,7 +72,8 @@ Revoking access affects future operations and cannot recall requests already sen
   Conflicting targets at the same priority block automatic selection.
   The preview sends no text.
 
-For newly shared folders, suppression rules, automatic dictation permissions and `selected` vocabulary stay local.
+Sharing does not grant other workspaces permission to apply dictation corrections automatically.
+For newly shared folders, suppression rules and `selected` vocabulary stay local.
 All local folders together can supply up to 8 vocabulary items and 2 `pinned` examples.
 Extra pinned examples and shared examples can be retrieved by relevance only, up to 3 per search.
 A brand with identical `from` and `to` values and `allowCollision: true` can be included without a casing rule.
@@ -82,7 +89,7 @@ Opening settings or choosing **Decide later** leaves the old scope in effect.
 | --- | --- |
 | Link and keep sharing | Enable local features and global sharing. Deleting the linked workspace ends this grant. |
 | Link to this workspace only | Enable local features and withdraw this global share. |
-| Keep as a standalone shared folder | Keep only global matching and example retrieval until you stop sharing. |
+| Keep as a standalone shared folder | Keep sharing globally until you stop sharing. Desktop corrections can apply if enabled. |
 | Disable | Remove this legacy grant and keep the file on disk. |
 
 Previously, only workspaces whose main folder matched the saved path had local features.
@@ -97,10 +104,32 @@ To downgrade, restore the pre-upgrade configuration and review its sharing scope
 
 ## Correcting dictation automatically
 
-To correct a recurring speech recognition error, mark a rule you have confirmed in a locally enabled folder.
+To correct a recurring speech recognition error, mark a rule you have confirmed in the source folder.
 For example, add `{"from":"发板","to":"发版","evidence":"user","dictation":true}` to `rules`.
-A compatible dictation plugin can apply it locally to new speech input.
-Typed and pasted text still gets suggestions only.
+In a workspace, only its own enabled folders can supply these corrections.
 Omit `dictation` or set it to `false` to turn off automatic correction.
+
+By default, **Desktop dictation corrections** is off, even for folders shared before upgrading.
+You can enable corrections from several projects for the same passage.
+
+1. In **Draft glossary**, click **Review and enable** beside **Desktop dictation corrections**.
+   Check the shared workspace folders, standalone shared folders and eligible terms.
+   For a legacy folder, finish the review and confirm global sharing before using its corrections on the desktop.
+2. Mark ambiguous terms **Suggest only** and click **Confirm and enable**.
+   For example, you can keep `绘画` (“painting”) on the desktop while your workspace still corrects it
+   to `会话` (“conversation”).
+   Cancelling leaves your settings unchanged.
+3. In **Dictation refinement**, choose **Manual** or **Auto** and keep **Personal dictation corrections** on.
+   Typing, pasting, Original mode and refining a selection skip this step.
+   Corrections run locally without a model.
+   If you use a model later, it receives the corrected text.
+
+Once you confirm, adding or removing shares and editing the glossary affect future dictation.
+Existing drafts stay intact. Conflicting spellings block only the affected term.
+Under **Desktop and global**, click **View active sources** to see how many terms can be corrected.
+
+Next to **Desktop dictation corrections**, click **Manage** to update exceptions across all sources.
+Turn off **Suggest only** for a term and click **Confirm changes** to restore automatic correction.
+**Disable** turns off desktop corrections while keeping your exceptions and ordinary suggestions.
 
 [Integration and limits](docs/INTEGRATION.md) · [Documentation index](docs/README.md)

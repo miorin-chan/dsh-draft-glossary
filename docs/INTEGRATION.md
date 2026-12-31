@@ -55,6 +55,13 @@ Host 验证工作区是否存在。`text` 仅在本地用于匹配，应用前�
 `replace` 同步核对编辑器身份、实时文字与长度限制，再一次性提交整段替换，拒绝写入时返回 `false`。
 选区、撤销和持久化由编辑器负责。
 
+## 桌面输入浮窗
+
+浮窗通过桌面输入 Host 调用 `POST /api/draft-glossary`，
+用 `sessionId: ''` 和 `workspaceId: null` 执行 `resolve` 读取全局规则，执行 `check` 复核版本。
+桌面输入 Host 将版本转换为不含路径的标识，面板在本地匹配，采用前复核版本和草稿。
+普通校对不传草稿或选区，也不需要桌面听写授权。
+
 ## 本地校对步骤
 
 `@miorin/text-morphisms/glossary` 负责规则分层、编译、匹配与个人参考筛选。
@@ -73,7 +80,10 @@ Host 提供生效规则、版本与 `baseEnabled`。客户端按版本编译一�
 ```ts
 import type { GlossaryRequest as BaseRequest, GlossaryViews as BaseViews } from '@miorin/text-morphisms/glossary'
 
-type GlossaryRequest = BaseRequest & { dictation?: boolean }
+type GlossaryRequest = BaseRequest & (
+  | { desktop?: never; dictation?: boolean }
+  | { desktop: true; sessionId: ''; workspaceId?: never; dictation: true }
+)
 type GlossaryViews = BaseViews & {
   readonly dictation?: (text: string) => readonly { start: number; end: number; from: string; to: string }[]
 }
@@ -88,12 +98,18 @@ const views = await ctx.serial('miorin/glossary/resolve', {
   sessionId, workspaceId, acronyms: mergeEnabled, references: personalTermsEnabled, examples: useExamples,
   dictation: isSpeechInput,
 }, signal)
+
+// 桌面新听写只用本地纠错时的请求。
+const desktopViews = await ctx.serial('miorin/glossary/resolve', {
+  sessionId: '', desktop: true, dictation: true,
+  acronyms: false, references: false, examples: false,
+}, signal)
 ```
 
 - `dictation` 只在实际听写时请求。`dictation(text)` 在本地扫描新识别的文字，按原文顺序返回每一处授权命中。
   `start`、`end` 是原文 UTF-16 左闭右开坐标，`from` 是对应原文，`to` 是替换内容。
-  完整合并索引先处理长短语、屏蔽和循环，再按当前工作区明确标注的输入键筛选。
-  推断的分写形式不继承授权。无本区授权规则时返回空数组。
+  完整合并索引先处理长短语、屏蔽和循环，再按当前范围内明确授权的原词键筛选。
+  推断的分写形式不继承授权。没有可用纠错时返回空数组。
   该视图不向模型发送文字或规则，也不授予外发权限。
 - `acronyms` 包含生效缩写、停用掩码和 `protectedRanges(text)`。
   基础库开启时使用公共缩写、基础术语投影及当前范围内的目录规则，关闭时仅用当前范围内的目录规则。
@@ -109,8 +125,17 @@ const views = await ctx.serial('miorin/glossary/resolve', {
 会话所属工作区由 Host 判定，附带的 `workspaceId` 必须与会话一致。
 `workspaceRegistry` 未命中时，先用 `sessionPersistence.stat` 确认会话存在，再次查询仍无所属工作区时使用全局范围。
 独立编辑器使用空 `sessionId`，指定工作区时传入已注册的 `workspaceId`。
-桌面等全局调用不导出随附词、固定句或自动纠错权限。
 身份无法核实或归属冲突时停止本次解析，避免用全局范围绕过接收选择。
+
+| 请求范围 | `dictation: true` 可用的纠错 |
+| --- | --- |
+| 已核实的工作区 | 仅本区已授权的规则，从其他来源接收的共享词库不授予自动替换权限 |
+| 桌面新听写 | 须同时满足 `sessionId: ''`、省略 `workspaceId` 和 `desktop: true`，按[桌面授权](#桌面听写授权)筛选 |
+| 其他全局请求 | 无，即使桌面听写纠错已开启 |
+
+全局范围（含桌面）不导出 `selected` 随附词或 `pinned` 固定句优先级。
+独立编辑器省略工作区不会自动成为桌面输入。
+只有桌面听写纠错查询传 `desktop`，在 Cordis 请求里传 `desktop: false` 或混用桌面和工作区身份都会返回 `invalid`。
 
 插件加载时注册事件，没有提供方时 `serial` 返回 `undefined`，调用方可使用公共目录。
 已注册但所需服务不可用时请求抛错。单个词库文件异常只暂停该来源。
@@ -126,15 +151,16 @@ Host 的 `.volatile()` 字段中，`baseEnabled` 默认开启，
 
 ### 当前配置档的授权
 
-类型定义见 [sharing.ts](../src/lib/sharing.ts)。
-`Sharing.version` 固定为 `1`，其余字段均为必填数组。
+类型定义见 [sharing.ts](../src/lib/sharing.ts)。`Sharing.version` 固定为 `1`。
+以下四个数组为必填项，`desktop` 为可选对象。
 
 | 字段 | 含义 |
 | --- | --- |
-| `grants` | 有序的 `{ workspaceId, path, scope }`。同一工作区与物理目录只能有一项。`local` 只在本区生效，`shared` 另向全局提供普通规则和动态例句 |
+| `grants` | 有序的 `{ workspaceId, path, scope }`。同一工作区与物理目录只能有一项。`local` 只在本区生效，`shared` 另向全局共享 |
 | `isolated` | 关闭接收的工作区 ID，独立于授权列表。空列表表示全部接收 |
 | `external` | 不绑定工作区的独立共享目录，只提供全局能力 |
 | `pending` | 待核对的旧路径，保留旧版主目录匹配和全局屏蔽语义。设置界面只允许从旧列表迁入和逐步移除 |
+| `desktop` | `{ enabled: boolean; exceptions: string[] }`，未设置时停用桌面听写纠错 |
 
 授权目录、独立目录和旧路径合计最多 64 个不同路径。
 Host 从工作区默认环境读取主目录和附加目录，按工作区 ID 和目录成员关系核对授权。
@@ -143,7 +169,7 @@ Host 从工作区默认环境读取主目录和附加目录，按工作区 ID �
 这两项检查都不依赖清理操作已经写入配置。
 
 Host 在启动时检查已有的 `sharing`，并监听 `domain/changed` 中工作区删除和环境更新事件。
-清理只针对失效的工作区授权和接收偏好，保留 `external` 和 `pending`。
+清理只针对失效的工作区授权和接收偏好，保留 `external`、`pending` 和 `desktop`。
 目录离线、词库损坏或环境暂时无法读取，都不能作为工作区已删除的依据。
 工作区事件只在当前进程生效。插件停用期间，若同一工作区先移除目录又加回同一物理路径，启动时的目录清单看不出这段历史。
 此时原授权仍在，可从「管理」撤回。
@@ -153,6 +179,18 @@ Host 在启动时检查已有的 `sharing`，并监听 `domain/changed` 中工�
 除这些旧项外，全局来源在合并前去掉 `to: null` 屏蔽声明。
 同级冲突时该键的目标置空，阻止低优先级写法生效。预览只列出生效层的冲突及相关路径。
 用户可观察的结果见[合并规则与优先级](../DESIGN.md#合并规则与优先级)。
+
+### 桌面听写授权
+
+普通全局规则和动态例句按既有共享范围解析。桌面听写纠错另外要求 `desktop.enabled` 为 `true`。
+设置页在用户确认后开启，授权覆盖所有已确认共享的 `shared` 和 `external` 来源，随目录增减及词库更新生效。
+仅由 `pending` 提供的旧目录不能授权桌面纠错。
+新增共享时，设置页在共享确认中说明对桌面听写的影响。
+
+`desktop.exceptions` 保存 `termKey(from)` 生成的原词键，重复或未归一化的键无法通过校验。
+一个键对所有来源生效，跳过该词的桌面自动替换，普通建议和原工作区的纠错保持不变。
+停用时保留例外，目录暂不可用或撤回共享时也保留。
+同一键的有效目标冲突时不自动替换，其他键仍可用。
 
 ### 读取词库
 
@@ -197,8 +235,17 @@ Host 读取所需目录的 `.dsh/glossary-extract/plan.json`，复核物理目�
 尚未迁移时，Host 将旧 `paths` 投影到 `pending`，打开设置不写入任何字段。
 工作区的 `paths` 则是环境目录，主目录排在首位。
 `directories` 中每项的 `aliases` 列出指向该目录的待处理旧路径。
-`previewScope` 的 `dynamicCount` 统计可检索的例句总数。
-预览不执行检索，也不请求模型。
+
+设置页区分可选的词和当前生效的数量。
+
+- `listWorkspaces` 和 `prepareSharing` 返回的 `WorkspaceDiscoveryView.desktopTerms` 是
+  `{ from: string; to: string; key: string }[]`，分别按当前设置和拟保存的设置列出合并后无冲突的候选纠错。
+  停用时仍返回候选，设为「只提示」的词也保留。
+  用 `key` 对照 `desktop.exceptions`，不要用当前候选覆盖暂时缺席的例外。
+- `previewScope` 传 `workspaceId: null` 时，`ScopePreview.dictationCount` 是桌面实际生效的纠错总数。
+  停用时为零，开启时排除冲突和例外。传工作区 ID 时只统计本区授权。
+  `dynamicCount` 统计可检索的例句总数。
+  预览不执行检索，也不请求模型。
 
 `prepareSharing` 复核工作区身份与目录归属，要求新增或扩大共享的目录有可用词库。
 同一物理目录的旧别名必须一起保留或一起移除，不能拆开迁移，也不能把新路径加入 `pending`。
@@ -206,7 +253,7 @@ Host 读取所需目录的 `.dsh/glossary-extract/plan.json`，复核物理目�
 预检成功后仍需通过设置表单保存。
 
 设置页从 `configForms.get('dsh-draft-glossary')` 读取配置，在预检前固定表单修订号。
-用户确认范围、接收选择或迁移清单后，以该修订号调用一次 `ConfigForm.mutate`，同时提交以下两项。
+用户确认范围、接收选择、桌面听写设置或迁移清单后，以该修订号调用一次 `ConfigForm.mutate`，同时提交以下两项。
 
 ```ts
 [
@@ -215,7 +262,7 @@ Host 读取所需目录的 `.dsh/glossary-extract/plan.json`，复核物理目�
 ]
 ```
 
-`next` 包含新版标记、全部授权、接收偏好和未处理的旧项。
+`next` 包含新版标记、全部授权、接收偏好、桌面听写设置和未处理的旧项。
 显式写入空数组可覆盖继承的旧列表。不要用 `unset` 恢复继承，也不要把本区目录反写到旧列表。
 即使新版授权为空或校验失败，也不回退读取旧列表。
 基础词库开关单独保存，迁移不修改该开关或其他设置。
