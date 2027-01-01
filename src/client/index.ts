@@ -24,11 +24,12 @@ export function apply(ctx: PluginContext) {
   ctx.effect(() => ctx.provide('miorinDraftGlossary', service), `${locale}: service`)
   let ui: GlossaryUI | undefined
   try { ui = require('@deepseek-ai/dsh-client-ui-primitives') } catch { /* Optional headless client tests. */ }
-  if (ui && typeof ui.Button === 'function' && typeof ui.Tooltip === 'function'
-    && typeof ui.StateDot === 'function' && typeof ui.Toast === 'function'
-    && typeof ui.IconCheckOutlineRegular === 'function'
-    && typeof ui.IconRefreshOutlineRegular === 'function'
-    && typeof ui.IconSparkleRegular === 'function') {
+  const isComponent = (value: unknown) => typeof value === 'function' || (typeof value === 'object' && value !== null)
+  if (ui && isComponent(ui.Button) && isComponent(ui.Tooltip)
+    && isComponent(ui.StateDot) && isComponent(ui.Toast)
+    && isComponent(ui.IconCheckOutlineRegular)
+    && isComponent(ui.IconRefreshOutlineRegular)
+    && isComponent(ui.IconSparkleRegular)) {
     registerGlossaryActivity(ctx, ui, service)
   }
   const settings = 'plugins.bundle.config'

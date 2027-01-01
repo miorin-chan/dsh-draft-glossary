@@ -43,8 +43,14 @@ function withFlatSlotEntries(ctx: ReturnType<typeof createTestContext>) {
 function makeUi(react: ReactLike) {
   const h = react.createElement
   const icon = () => null
+  const renderButton = ({ size: _s, style, ...props }: Record<string, unknown>, ref?: unknown) =>
+    h('button', { ...props, style, ...(ref ? { ref } : {}) })
+  const forward = (react as unknown as { forwardRef?: (fn: typeof renderButton) => unknown }).forwardRef
+  const Button = typeof forward === 'function'
+    ? forward(renderButton)
+    : { $$typeof: Symbol.for('react.forward_ref'), render: renderButton }
   return {
-    Button: ({ size: _s, style, ...props }: Record<string, unknown>) => h('button', { ...props, style }),
+    Button,
     Tooltip: ({ label, children }: { label: string; children: unknown }) => h('span', { 'data-tooltip': label }, children),
     StateDot: () => h('i', { 'data-dot': '' }),
     Toast: ({ text }: { text: string }) => h('div', { role: 'alert' }, text),
