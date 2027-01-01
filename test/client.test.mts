@@ -205,10 +205,13 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
 
   function makeTextReview(contextId: string, text: string) {
     const factory = ctx.slots.factory('dsh-draft-glossary.review')!.component
+    const replacements: [string, string][] = []
     const mounted = roots.mount(factory({
-      contextId, workspaceId: null, text, read: () => text, replace: () => true, t: (k: string) => k,
+      contextId, workspaceId: null, text, read: () => text, t: (k: string) => k,
+      replace(expected: string, next: string) { replacements.push([expected, next]); return true },
     }))
     return {
+      replacements,
       tags: () => tagsOf(mounted.container),
       unmount: () => { mounted.unmount() },
     }
@@ -344,6 +347,30 @@ test('mounts one static head stylesheet reused across session remounts with an i
   assert.ok(!styleNode.sheet)
   s3.root.unmount()
   assert.equal(env.head.children.length, 0)
+})
+
+test('the plain-text slot previews masked references and submits only the chosen occurrences to its editor', async t => {
+  const env = setupDomEnv([
+    { from: 'github', to: 'GitHub', source: 'base' },
+    { from: '米奥林', to: 'Miorin', source: 'global' },
+  ])
+  t.after(env.restore)
+  const draft = '🙂 github \ufffc\ufffc 米奥林\ngithub'
+  const view = env.makeTextReview('note-1', draft)
+  await env.flush()
+  const click = (el: HTMLButtonElement) => env.act(() => { el.click() })
+  click(document.querySelector<HTMLButtonElement>('.dg-trigger')!)
+  await env.flush()
+  const terms = document.querySelector('.dg-review .tm-terms-text')
+  assert.ok(terms, 'the plain-text editor must use the shared inline preview')
+  assert.equal(terms.textContent, '🙂 github→GitHub … 米奥林→Miorin\ngithub→GitHub')
+  const options = terms.querySelectorAll<HTMLButtonElement>('button[data-term-start]')
+  click(options[0]!)
+  click(options[1]!)
+  assert.deepEqual(view.replacements, [])
+  click([...document.querySelectorAll<HTMLButtonElement>('.dg-review button')].find(b => b.textContent === 'apply · 2')!)
+  await env.flush()
+  assert.deepEqual(view.replacements, [[draft, '🙂 github \ufffc\ufffc Miorin\nGitHub']])
 })
 
 test('isolates per-editor highlights and ::highlight rules across Composer and TextReview without leaking rules', async t => {

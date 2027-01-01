@@ -246,14 +246,16 @@ await runDisposableWebProfile({
     }
     await page.click(bySel(editor))
     await page.waitFor(`document.activeElement?.matches('${editor}')`, 3000)
-    const text = '检查 github 上的项目，再看 github 和 typescript。单元侧试'
+    const text = '检查 github 上的项目，再看 github 和 typescript 的 A P I。单元侧试'
+    const first = text.indexOf('github'), second = text.lastIndexOf('github')
+    const typescript = text.indexOf('typescript'), acronym = text.indexOf('A P I'), alias = text.indexOf('单元侧试')
     await page.session.send('Input.insertText', { text })
     await wait('.dg-trigger')
     const draft = () => page.eval(`document.querySelector('${editor}').textContent`)
     const count = (n: number) => page.waitFor(`document.querySelector('.dg-trigger')?.getAttribute('aria-label')?.endsWith('· ${n}')`, 4000)
-    await count(4)
+    await count(5)
     assert.equal(await draft(), text)
-    assert.equal(await page.eval(`[...CSS.highlights.values()].at(-1).size`), 4)
+    assert.equal(await page.eval(`[...CSS.highlights.values()].at(-1).size`), 5)
     const checkSharing = async () => {
       const counts = translate('wsCounts', { rules: 1, examples: 1 })
       const workspaceRow = `${panel} [data-workspace-id]`
@@ -296,11 +298,38 @@ await runDisposableWebProfile({
       await page.waitFor(`${JSON.stringify(preview)}.every(text => ${q(panel)}?.innerText.includes(text))`)
       await clickControl(page, byText(labels.closePreview, `${panel} button`), 'close source preview')
     }
-    if (english) {
-      await click(bySel('.dg-trigger'))
-      await wait('.dg-review')
-      await page.waitFor(`document.body.innerText.includes('Review terms')`, 4000)
+    const review = '.dg-review[role=dialog]'
+    const preview = `${review} .tm-terms`
+    const passage = `${preview} .tm-terms-text`
+    const term = `${passage} button[data-term-start]`
+    const at = (start: number) => `${passage} button[data-term-start="${start}"]`
+    const focused = (start: number) => wait(`${at(start)}[aria-current=true]:focus`)
+    const openReview = async (via: 'pointer' | 'keyboard' = 'pointer') => {
+      if (via === 'keyboard') {
+        await page.eval(`${q('.dg-trigger')}.focus()`)
+        await page.key('Enter')
+      } else await click(bySel('.dg-trigger'))
+      await wait(term)
+      await page.waitFor(`${q(review)}?.getAnimations().every(a => a.playState !== 'running')`)
+    }
+    const closeReview = async () => {
       await page.key('Escape')
+      await page.waitFor(`!${q(review)}`)
+    }
+    const selected = async (...starts: number[]) => {
+      assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('${term}[aria-pressed=true]'),
+        button => Number(button.dataset.termStart))`), starts)
+      const label = english ? 'Apply' : '应用'
+      const apply = byText(label, `${review} button`)
+      assert.equal(await page.eval(`(${apply})?.textContent.trim()`), `${label} · ${starts.length}`)
+    }
+    if (english) {
+      await openReview()
+      await shows('Review terms', review)
+      await selected(first, second, typescript, acronym)
+      await shot('review-en')
+      await closeReview()
+      assert.equal(await draft(), text)
       await checkSharing()
       await clickControl(page, byText('Overview', `${detail} [role="tab"]`), 'Overview tab')
       await page.waitFor(`document.body.innerText.includes('View user guide')`, 4000)
@@ -314,27 +343,84 @@ await runDisposableWebProfile({
       await page.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
       await wait('.dg-hover')
       await shot('hover')
-      await click(byText('忽略此次'))
-      await count(3)
+      await click(byText('忽略此次', '.dg-hover button'))
+      await count(4)
     }
-    await click(bySel('.dg-trigger'))
-    await wait('.dg-review')
-    await sleep(300)
+    await openReview()
+    const defaults = [
+      [first, 'github → GitHub', 'true'], [second, 'github → GitHub', 'true'],
+      [typescript, 'typescript → TypeScript', 'true'], [acronym, 'A P I → API', 'true'],
+      [alias, '单元侧试 → 单元测试', 'false'],
+    ]
+    assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('${term}'), button => [
+      Number(button.dataset.termStart), button.getAttribute('aria-label'), button.getAttribute('aria-pressed'),
+    ])`), dark ? defaults : defaults.slice(1))
+    assert.equal(await page.eval(`[...document.querySelectorAll('${review} button')]
+      .filter(button => button.textContent.trim() === '忽略此次').length`), 1)
+    assert.equal(await page.eval(`document.querySelectorAll('${review} :is(input[type=checkbox], [role=checkbox])').length`), 0)
+    if (dark) {
+      for (const selector of ['html', review, preview, passage]) await fits(selector)
+    }
     await shot('review')
-    if (dark) await click(bySel('.dg-row label'))
-    await click(byText('应用 · 2'))
+    if (dark) await click(bySel(at(first)))
+    await click(bySel(at(alias)))
+    await selected(second, typescript, acronym, alias)
+    assert.equal(await draft(), text)
+    for (const [key, start] of [
+      ['ArrowLeft', acronym], ['ArrowDown', alias], ['ArrowUp', acronym], ['ArrowRight', alias],
+    ] as const) {
+      await page.key(key)
+      await focused(start)
+    }
+    await selected(second, typescript, acronym, alias)
+    await page.key('Enter')
+    await selected(second, typescript, acronym)
+    assert.equal(await draft(), text)
+    await act('应用 · 3', review)
     await count(dark ? 2 : 1)
-    assert.equal(await draft(), '检查 github 上的项目，再看 GitHub 和 TypeScript。单元侧试')
+    assert.equal(await draft(), '检查 github 上的项目，再看 GitHub 和 TypeScript 的 API。单元侧试')
     await page.click(bySel(editor))
     await page.session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, commands: ['undo'] })
-    await sleep(350)
+    await count(dark ? 5 : 4)
     assert.equal(await draft(), text)
     if (!dark) {
-      await click(bySel('.dg-trigger'))
-      await click(bySel('.dg-row label'))
-      await click(byText('采用'))
-      await page.waitFor(`document.querySelectorAll('.dg-row').length === 2`, 4000)
-      await page.key('Escape')
+      await openReview('keyboard')
+      await focused(second)
+      await closeReview()
+      await wait('.dg-trigger:focus')
+      await openReview('keyboard')
+      await focused(second)
+      await act('全选', review)
+      await selected(second, typescript, acronym, alias)
+      await act('取消全选', review)
+      await selected()
+      await act('全选', review)
+      await selected(second, typescript, acronym, alias)
+      await click(bySel(`${preview} [data-term-nav=next]`))
+      await focused(typescript)
+      await selected(second, typescript, acronym, alias)
+      await page.key('ArrowDown')
+      await focused(acronym)
+      for (const type of ['keyDown', 'keyUp']) {
+        await page.session.send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 })
+      }
+      await click(bySel(`${preview} [data-term-nav=prev]`))
+      await focused(typescript)
+      await selected(second, typescript, alias)
+      await act('忽略此次', review)
+      await count(3)
+      await focused(acronym)
+      await selected(second, alias)
+      assert.equal(await draft(), text)
+      // Accept just the current, unselected acronym and keep the shifted alias selected.
+      await act('采用', review)
+      const accepted = text.replace('A P I', 'API')
+      const shiftedAlias = accepted.indexOf('单元侧试')
+      await count(2)
+      await wait(at(shiftedAlias))
+      assert.equal(await draft(), accepted)
+      await selected(second, shiftedAlias)
+      await closeReview()
       await page.eval(`(()=>{const el=document.querySelector('${editor}');el.focus();window.getSelection().selectAllChildren(el)})()`)
       await sleep(180)
       await page.session.send('Input.insertText', { text: 'github @github' })
@@ -345,8 +431,8 @@ await runDisposableWebProfile({
       await page.session.send('Input.insertText', { text: ' typescript' })
       await count(2)
       await shot('chip')
-      await click(bySel('.dg-trigger'))
-      await click(byText('应用 · 2'))
+      await openReview()
+      await act('应用 · 2', review)
       await page.waitFor(`document.querySelector('${editor}').textContent.endsWith('TypeScript')`, 3000)
       assert.ok((await draft()).startsWith('GitHub'))
       await wait('[data-composer-chip]')
@@ -354,8 +440,8 @@ await runDisposableWebProfile({
       await sleep(150)
       await page.eval(`(()=>{const data=new DataTransfer();data.setData('text/plain','🙂 github\\n\\ntypescript');document.querySelector('${editor}').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))})()`)
       await count(2)
-      await click(bySel('.dg-trigger'))
-      await click(byText('应用 · 2'))
+      await openReview()
+      await act('应用 · 2', review)
       await page.waitFor(`document.querySelector('${editor}').innerText.includes('TypeScript')`, 3000)
       assert.match(await page.eval(`document.querySelector('${editor}').innerText`), /🙂 GitHub\n\n+TypeScript/)
     }

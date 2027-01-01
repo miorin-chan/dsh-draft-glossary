@@ -100,7 +100,7 @@
     "@miorin/dsh-plugin-knobs-ui": "0.1.5",
     "@miorin/dsh-plugin-shots": "0.1.6",
     "@miorin/dsh-plugin-test-kit": "0.1.2",
-    "@miorin/text-morphisms": "0.1.2",
+    "@miorin/text-morphisms": "file:../../packages/text-morphisms",
     "@types/node": "22.20.5",
     "@types/react": "19.3.3",
     "esbuild": "0.28.2",

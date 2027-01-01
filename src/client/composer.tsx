@@ -1,9 +1,10 @@
 import * as React from 'react'
-import { Button, Checkbox, Modal, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { InlineTermReview } from '@miorin/text-morphisms/react'
 import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { glossaryRequest, refreshGlossary, sessionWorkspace, useGlossary, verifyGlossary, type GlossaryScope } from '../lib/glossary-client.js'
 import type { TermMatch } from '@miorin/text-morphisms/glossary'
-import { applySelection, applyTextSelection, atom, rebaseIgnored, suggestions, visibleMatches, type TextEditor } from '../lib/review.js'
+import { applySelection, applyTextSelection, rebaseIgnored, suggestions, visibleMatches, type TextEditor } from '../lib/review.js'
 import { project, rangesFor, highlight } from './surface.js'
 import type { Label } from './labels.js'
 import { Hover } from './hover.js'
@@ -123,6 +124,7 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
   const [matches, setMatches] = React.useState(scan.matches)
   const [selected, choose] = React.useState(() => scan.checked ?? new Set(matches.filter(m => m.preselect)))
   const [open, setOpen] = React.useState(!!scan.checked)
+  const keyboardOpen = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState(false)
   const running = React.useRef<AbortController>(undefined)
@@ -183,7 +185,11 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
   return <>
     <Tooltip label={title} side="top" portal>
       <button type="button" className="dg-trigger" aria-label={title} aria-haspopup="dialog" aria-expanded={open}
-        onMouseDown={e => e.preventDefault()} onClick={() => setOpen(true)}>
+        onMouseDown={e => e.preventDefault()} onClick={event => {
+          keyboardOpen.current = event.detail === 0
+          choose(new Set(matches.filter(item => item.preselect)))
+          setOpen(true)
+        }}>
         <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"
           strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M2 14 6.5 3 11 14M4 10h5M11 9l2.2 2.2L18 5.5M2 17h9" />
@@ -196,27 +202,20 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
     </>}</Hover>}
     <Modal open={open} className="dg-review" title={title} closeLabel={t('close')}
       onClose={() => { running.current?.abort(); setOpen(false) }}
-      footer={<Button variant="primary" disabled={!selected.size || busy}
-        onClick={() => void commit(matches.filter(item => selected.has(item)))}>{t('apply')} · {selected.size}</Button>}>
-      <div className="dg-all">
-        <Checkbox label={t('select')} checked={selected.size === count} indeterminate={selected.size > 0 && selected.size < count}
-          disabled={busy} onChange={all => choose(new Set(all ? matches : []))} />
-        <small>{t('hint')}</small>
-      </div>
+      footer={<>
+        {count > 1 && <Button disabled={busy} onClick={() => choose(new Set(selected.size === count ? [] : matches))}>
+          {t(selected.size === count ? 'clear' : 'select')}
+        </Button>}
+        <Button variant="primary" disabled={!selected.size || busy}
+          onClick={() => void commit(matches.filter(item => selected.has(item)))}>{t('apply')} · {selected.size}</Button>
+      </>}>
       {error && <div role="alert" className="dg-error">{t('error')}</div>}
-      <div className="dg-list">
-        {matches.map(item => <div key={item.start} className="dg-row">
-          <div className="dg-pair">
-            <Checkbox label={`${item.from} → ${item.to}`} checked={selected.has(item)} disabled={busy} onChange={on => toggle(item, on)} />
-            <small>{t(item.source)}</small>
-          </div>
-          <div className="dg-context" dir="auto">
-            {draft.text.slice(Math.max(0, item.start - 20), item.start).split(atom).at(-1)}<b>{item.from}</b>
-            {draft.text.slice(item.end, item.end + 20).split(atom)[0]}
-          </div>
-          {actions(item)}
-        </div>)}
-      </div>
+      <InlineTermReview text={draft.text} items={matches} disabled={busy} autoFocus={keyboardOpen.current}
+        previousLabel={t('previousTerm')} nextLabel={t('nextTerm')} source={item => t(item.source)}
+        renderContext={value => value.replace(/\ufffc+/gu, '…')} isSelected={item => selected.has(item)} onToggle={toggle}>
+        {actions}
+      </InlineTermReview>
+      <small className="dg-hint">{t('hint')}</small>
     </Modal>
   </>
 }
