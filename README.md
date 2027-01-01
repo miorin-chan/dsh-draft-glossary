@@ -20,28 +20,21 @@ The plugin appears as **Draft glossary**.
 
 ## Reviewing a draft
 
-In a native conversation, ACP, or Sideby Note, type `check the project on github`.
-Click **Review terms** in the toolbar. On narrow screens, look for the icon and suggestion count.
-The original and suggested spellings appear side by side in the input.
-Click the pair to switch between `github` and `GitHub`.
-By default, the preview fixes capitalization, joins standard acronyms (such as `A P I → API`)
-and leaves aliases as written.
+In a native conversation, ACP, Sideby Note, or **Desktop input**, type `check the project on github`.
+The input box stays completely unchanged while you type (no underlines or hover popovers).
+When local term or spaced-acronym suggestions exist, a compact `A✓` button appears proactively
+in the toolbar beside the microphone control (hover to see the suggestion count).
 
-If there are several suggestions, use the arrow keys or the previous and next buttons to move between them.
-Moving the focus keeps your choices intact. Press Enter or Space to switch spellings.
-Press Esc, click **Close**, or click the count again to resume editing without applying pending changes.
-If you are comparing a refined passage, finish that comparison to see the term count again.
-
-Click **Apply** to update the draft with your choices.
-**Select all** includes every suggestion. **Clear selection** keeps all original spellings.
-**Accept** applies just the current suggestion.
-**Ignore once** skips this occurrence and moves to the next.
-In the native composer, you can also hover over a highlighted term to accept or ignore it directly.
-
-In **Desktop input**, click **Term suggestions** to review terms from several projects in the same draft.
-Use **Ignore once** to skip the current occurrence or **Apply selected** to update the draft.
-The floating editor uses the base glossary when enabled and the global sources in this profile.
-You can switch apps without choosing a workspace.
+Click `A✓` to open the shared in-place comparison directly over the editor:
+- High-confidence fixes (capitalization and standard acronyms like `A P I → API`) are written immediately
+  and shown in green.
+- Aliases stay untouched with a dashed underline until you click them.
+- Hover or focus any marked span to see the alternate spelling and its source.
+- Press `Esc`, click `✓`, click plain text, keep typing, or press `Enter` to send to close the overlay
+  and keep what is displayed.
+- Use `↩ / ↪` (or `Cmd/Ctrl+Z`) to revert or reapply everything.
+  Unadopted aliases stay quiet until you edit them again.
+  Adopted changes share the same **Compare with the original** ledger as dictation and selection refinement.
 
 ## Enable your first workspace glossary
 

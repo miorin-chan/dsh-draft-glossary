@@ -1,236 +1,369 @@
 import * as React from 'react'
-import { Button, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { InlineTermReview } from '@miorin/text-morphisms/react'
-import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { glossaryRequest, refreshGlossary, sessionWorkspace, useGlossary, verifyGlossary, type GlossaryScope } from '../lib/glossary-client.js'
-import type { TermMatch } from '@miorin/text-morphisms/glossary'
-import { applySelection, applyTextSelection, rebaseIgnored, suggestions, visibleMatches, type TextEditor } from '../lib/review.js'
-import { project, rangesFor, highlight } from './surface.js'
-import type { Label } from './labels.js'
-import { Hover } from './hover.js'
-import { InPlaceReview } from './in-place.js'
+import { createPortal } from '@miorin/dsh-client-micro-ui/portal'
+import type { Context } from '@deepseek-ai/cordis'
+import type { LocaleNamespaceMap, PropsRuntime, StoredEntry } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { VoiceGlossaryService } from '@miorin/dsh-voice-dictation'
+import {
+  createPassageRefinement,
+  projectComposerDraft,
+  type DictationAction,
+} from '@miorin/dsh-voice-dictation/refinement'
+import {
+  createRefinementControls,
+  refinementMessages,
+  type RefinementPrimitives,
+} from '@miorin/dsh-voice-dictation/refinement-react'
+import { compileDraftIndex } from '../lib/acronyms.js'
+import {
+  glossaryRequest,
+  sessionWorkspace,
+  subscribeGlossary,
+  verifyGlossary,
+  type GlossaryScope,
+} from '../lib/glossary-client.js'
+import { suggestions } from '../lib/review.js'
 
-type RegisterHighlight = (name: string) => (() => void) | undefined
-type Props = Pick<PropsRuntime<'conversation.input.right'>, 'inputActions' | 'sessionId' | 'useInput' | 'useWorkspaces'> & {
-  t: Translate<Label>
-  registerHighlight?: RegisterHighlight
+const localeNs = 'dsh-draft-glossary'
+const activitySlot = 'conversation.input.activity'
+
+export type GlossaryUI = RefinementPrimitives & { Toast: typeof Toast }
+
+export function createGlossaryService(
+  ctx: Pick<Context, 'effect' | 'locale'>,
+): VoiceGlossaryService {
+  const scopes = new Map<string, GlossaryScope>()
+  const inflight = new Map<string, AbortController>()
+  const subscribers = new Set<() => void>()
+  let disposed = false
+
+  const notify = () => {
+    for (const listener of [...subscribers]) listener()
+  }
+
+  const keyOf = (sessionId: string, workspaceId: string | null) =>
+    JSON.stringify([sessionId, workspaceId])
+
+  const loadScope = (sessionId: string, workspaceId: string | null) => {
+    if (disposed) return
+    const key = keyOf(sessionId, workspaceId)
+    if (inflight.has(key)) return
+    const controller = new AbortController()
+    inflight.set(key, controller)
+    void glossaryRequest({
+      action: 'resolve',
+      sessionId,
+      workspaceId: sessionId ? workspaceId ?? undefined : workspaceId,
+    }, controller.signal).then(result => {
+      if (disposed || controller.signal.aborted) return
+      if ((!sessionId || workspaceId) && result.workspaceId !== workspaceId) {
+        scopes.delete(key)
+      } else {
+        const prev = scopes.get(key)
+        if (!prev || prev.version !== result.version || prev.workspaceId !== result.workspaceId) {
+          scopes.set(key, {
+            sessionId,
+            workspaceId: result.workspaceId,
+            projection: workspaceId,
+            version: result.version,
+            index: compileDraftIndex(result.rules, result.baseEnabled),
+          })
+          notify()
+        }
+      }
+    }, () => {
+      if (!disposed && !controller.signal.aborted) {
+        const had = scopes.delete(key)
+        if (had) notify()
+      }
+    }).finally(() => {
+      if (inflight.get(key) === controller) inflight.delete(key)
+    })
+  }
+
+  const invalidate = () => {
+    for (const controller of inflight.values()) controller.abort()
+    inflight.clear()
+    const keys = [...scopes.keys()]
+    for (const key of keys) {
+      const [sessionId, workspaceId] = JSON.parse(key) as [string, string | null]
+      loadScope(sessionId, workspaceId)
+    }
+    notify()
+  }
+
+  ctx.effect(() => subscribeGlossary(invalidate), `${localeNs}: cache`)
+  ctx.effect(() => ctx.locale.subscribe?.(notify) ?? (() => {}), `${localeNs}: locale`)
+  ctx.effect(() => () => {
+    disposed = true
+    for (const controller of inflight.values()) controller.abort()
+    inflight.clear()
+    scopes.clear()
+    subscribers.clear()
+  }, `${localeNs}: service lifecycle`)
+
+  return {
+    subscribe(listener) {
+      subscribers.add(listener)
+      return () => { subscribers.delete(listener) }
+    },
+    match({ sessionId = '', workspaceId = null, text, protectedRanges }) {
+      if (!text) return undefined
+      const key = keyOf(sessionId, workspaceId)
+      const scope = scopes.get(key)
+      if (!scope) {
+        loadScope(sessionId, workspaceId)
+        return undefined
+      }
+      const matches = suggestions(scope.index, text, protectedRanges)
+      if (!matches.length) return undefined
+      const t = ctx.locale.bind(localeNs)
+      return {
+        version: scope.version,
+        label: t('review'),
+        errorNotice: t('error'),
+        patches: matches.map(({ start, end, to, preselect, source, muteKey }) => ({
+          start, end, to, preselect, source, ...(muteKey ? { muteKey } : {}),
+        })),
+        sourceTitle: source => source === 'base' || source === 'global' || source === 'workspace'
+          ? `${t('review')} · ${t(source)}` : source,
+        async verify(signal) {
+          try {
+            await verifyGlossary(scope, body => glossaryRequest(body, signal))
+            return true
+          } catch {
+            if (!signal.aborted) {
+              scopes.delete(key)
+              loadScope(sessionId, workspaceId)
+            }
+            return false
+          }
+        },
+      }
+    },
+  }
 }
-type Source = TextEditor | { state: Parameters<typeof project>[1], inputActions: Props['inputActions'] }
-interface Scan {
-  editor: HTMLElement
-  draft: NonNullable<ReturnType<typeof project>>
-  scope: GlossaryScope
-  matches: TermMatch[]
-  checked?: Set<TermMatch>
-}
 
-interface Continuation { text: string, version: string, checked: TermMatch[] }
+const editorNear = (anchor: Element | null) =>
+  anchor?.closest('[data-composer-card]')?.querySelector<HTMLElement>('[data-composer-input]')
 
-export function Composer(props: Props) {
-  const { useInput, useWorkspaces, sessionId, inputActions, t, registerHighlight } = props
-  const state = useInput(current => current)
-  const workspaceId = useWorkspaces(current => sessionWorkspace(current, sessionId))
-  const scope = useGlossary(React, sessionId || undefined, workspaceId)
-  return <Proofreader t={t} scope={scope} source={{ state, inputActions }} registerHighlight={registerHighlight} />
-}
+type ActivityProps = PropsRuntime<typeof activitySlot>
 
-export function TextReview(props: TextEditor & Pick<Props, 't'>) {
-  const scope = useGlossary(React, '', props.workspaceId)
-  return <Proofreader t={props.t} scope={scope} source={props} />
-}
+export function registerGlossaryActivity(
+  ctx: Pick<Context, 'locale' | 'slots' | 'inject'>,
+  ui: GlossaryUI,
+  service: VoiceGlossaryService,
+) {
+  const { RefinementControls } = createRefinementControls(React, ui, createPortal)
+  const subscribeLocale = (listener: () => void) => ctx.locale.subscribe?.(listener) ?? (() => {})
+  const readLocale = () => ctx.locale.getSnapshot?.().active ?? ctx.locale.getLocale?.().active ?? 'en'
 
-function Proofreader({ source, scope, t, registerHighlight }: {
-  source: Source, scope?: GlossaryScope, t: Translate<Label>, registerHighlight?: RegisterHighlight
-}) {
-  const native = 'state' in source
-  const text = native ? source.state.draft : source.text
-  const revision = native ? source.state.draftRev : 0
-  const plain = !native || source.state.phase === 'plain'
-  const anchor = React.useRef<HTMLSpanElement>(null)
-  const [scan, setScan] = React.useState<Scan>()
-  const [composing, setComposing] = React.useState(false)
-  const [notice, notify] = React.useState<string>()
-  const resume = React.useRef<Continuation>(undefined)
-  const ignored = React.useRef<{ text: string, items: readonly TermMatch[] }>({ text: '', items: [] })
-  const name = 'draft-glossary-' + React.useId().replace(/[^\w-]/g, '')
-  React.useEffect(() => {
-    if (!native) return
-    const editor = anchor.current?.closest('[data-composer-card]')?.querySelector('[data-composer-input]')
-    if (!editor) return
-    const start = () => setComposing(true), end = () => setComposing(false)
-    editor.addEventListener('compositionstart', start)
-    editor.addEventListener('compositionend', end)
+  function makeComponent(Native?: React.ComponentType<ActivityProps>) {
+    function GlossaryActivity(props: ActivityProps) {
+      const { sessionId, inputActions, useInput, useWorkspaces, locked, onActiveChange } = props
+      const locale = React.useSyncExternalStore(subscribeLocale, readLocale, readLocale)
+      const messages = refinementMessages(locale)
+      const state = useInput(current => current)
+      const workspaceId = useWorkspaces?.(current => sessionWorkspace(current, sessionId)) ?? null
+      const anchor = React.useRef<HTMLSpanElement>(null)
+      const [composing, setComposing] = React.useState(false)
+      const [expanded, setExpanded] = React.useState(false)
+      const [notice, setNotice] = React.useState<{ id: number; text: string }>()
+      const [action, setAction] = React.useState<DictationAction>()
+      const [glossaryVersion, bumpGlossary] = React.useState(0)
+      const noticeSeq = React.useRef(0)
+      const stateRef = React.useRef(state)
+      const lockedRef = React.useRef(locked)
+      stateRef.current = state
+      lockedRef.current = locked
+      const getEditor = React.useCallback(() => editorNear(anchor.current), [])
+      const projected = React.useMemo(() => {
+        const editor = anchor.current ? editorNear(anchor.current) : null
+        return editor ? projectComposerDraft(editor, state) : undefined
+      }, [state, composing])
+      const readDraft = React.useCallback(() => {
+        const editor = getEditor()
+        return editor ? projectComposerDraft(editor, stateRef.current) : undefined
+      }, [getEditor])
+      const controller = React.useMemo(() => createPassageRefinement(
+        () => ({
+          readDraft,
+          isLocked: () => Boolean(lockedRef.current),
+          replace(text, range) {
+            const current = readDraft()
+            if (range.revision === undefined || current?.revision !== range.revision) return { kind: 'failed' }
+            if (!inputActions.insertText(text, { start: range.start, end: range.end, draftRev: range.revision })) {
+              return { kind: 'failed' }
+            }
+            return { kind: 'pending', pending: { fragment: text, afterRevision: range.revision } }
+          },
+          replaceEdits(edits, revision) {
+            const current = readDraft()
+            const draftRev = revision ?? inputActions.captureInsertion().draftRev
+            if (!current || current.revision !== draftRev) return { kind: 'failed' }
+            let nextRev = draftRev
+            let totalDelta = 0
+            for (let i = edits.length - 1; i >= 0; i--) {
+              const edit = edits[i]
+              if (!inputActions.insertText(edit.text, { start: edit.start, end: edit.end, draftRev: nextRev })) {
+                return { kind: 'failed' }
+              }
+              totalDelta += edit.text.length - (edit.end - edit.start)
+              nextRev = inputActions.captureInsertion().draftRev
+            }
+            let next = current.text
+            for (let i = edits.length - 1; i >= 0; i--) {
+              next = next.slice(0, edits[i].start) + edits[i].text + next.slice(edits[i].end)
+            }
+            const start = edits[0].start
+            const end = edits[edits.length - 1].end
+            return { kind: 'pending', pending: { fragment: next.slice(start, end + totalDelta), afterRevision: draftRev } }
+          },
+        }),
+        setAction,
+      ), [inputActions, readDraft])
+      const hadOffer = React.useRef(false)
+      React.useEffect(() => service.subscribe(() => bumpGlossary(n => n + 1)), [])
+      React.useEffect(() => {
+        const editor = getEditor()
+        if (!editor) return
+        const start = () => setComposing(true)
+        const end = () => setComposing(false)
+        editor.addEventListener('compositionstart', start)
+        editor.addEventListener('compositionend', end)
+        return () => {
+          editor.removeEventListener('compositionstart', start)
+          editor.removeEventListener('compositionend', end)
+        }
+      }, [getEditor])
+      React.useLayoutEffect(() => () => controller.clear(), [controller])
+      React.useLayoutEffect(() => {
+        controller.sync()
+        if (expanded || composing || locked) {
+          hadOffer.current = false
+          controller.proactive(undefined)
+          return
+        }
+        const run = () => {
+          const draft = readDraft()
+          if (!draft?.text) {
+            hadOffer.current = false
+            controller.proactive(undefined)
+            return
+          }
+          const match = service.match({
+            sessionId: sessionId || undefined,
+            workspaceId,
+            text: draft.text,
+            protectedRanges: draft.protectedRanges,
+          })
+          hadOffer.current = Boolean(match && match.patches.length > 0)
+          controller.proactive(match, text => setNotice({ id: ++noticeSeq.current, text }))
+        }
+        if (hadOffer.current && state.draft.length <= 4096) {
+          run()
+          return
+        }
+        const timer = window.setTimeout(run, 160)
+        return () => window.clearTimeout(timer)
+      }, [controller, readDraft, sessionId, workspaceId, state, composing, locked, expanded, glossaryVersion])
+      const active = React.useCallback((value: boolean) => {
+        if (value) controller.suspend()
+        setExpanded(value)
+        onActiveChange(value)
+      }, [controller, onActiveChange])
+      return <>
+        <span ref={anchor} hidden />
+        {notice && <ui.Toast key={notice.id} text={notice.text} onDone={() => setNotice(undefined)} />}
+        {!expanded && action && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginInlineEnd: Native ? 4 : 0 }}>
+            <RefinementControls action={action} apply={() => void controller.apply()}
+              applyGlossary={() => void controller.applyGlossary()} toggle={controller.toggle}
+              review={controller.review} editor={getEditor} chips={projected?.chips}
+              disabled={locked} messages={messages} />
+          </span>
+        )}
+        {Native && <Native {...props} onActiveChange={active} />}
+      </>
+    }
+    return function GlossarySlot(props: ActivityProps) {
+      return <GlossaryActivity key={props.sessionId} {...props} />
+    }
+  }
+
+  let component: React.ComponentType<ActivityProps> | undefined
+  let wrapped: StoredEntry | undefined
+  let standalone = false
+  let release: (() => void) | undefined
+  const failed = new WeakSet<StoredEntry>()
+
+  ctx.slots.inject(activitySlot, () => {
+    const slots = ctx.slots
+    let nativeRefinementActive = false
+    let reconciling = false
+    let dirty = false
+    function drop() {
+      const prev = release
+      release = undefined
+      wrapped = undefined
+      component = undefined
+      standalone = false
+      prev?.()
+    }
+    function reconcile() {
+      if (reconciling) { dirty = true; return }
+      reconciling = true
+      try {
+        do {
+          dirty = false
+          if (nativeRefinementActive) {
+            drop()
+            continue
+          }
+          const entries = slots.entriesOfSlot(activitySlot)
+          const winner = entries[0]
+          if (wrapped && winner?.component === component && slots.entries(activitySlot).includes(wrapped)) continue
+          if (wrapped && winner === wrapped && slots.entries(activitySlot).some(e => e.component === component)) failed.add(wrapped)
+          if (standalone && winner?.component === component && entries.length === 1) continue
+          drop()
+          const current = slots.entriesOfSlot(activitySlot)
+          const nativeEntry = current[0]
+          if (nativeEntry && !failed.has(nativeEntry) && nativeEntry.locale === 'voice-input' && !nativeEntry.store
+            && !nativeEntry.children && typeof nativeEntry.component === 'function'
+            && (nativeEntry.options.priority ?? 0) === 0
+            && !slots.entries(activitySlot).some(e => e.options.priority === -1)) {
+            wrapped = nativeEntry
+            component = makeComponent(nativeEntry.component as React.ComponentType<ActivityProps>)
+            release = slots.register({
+              name: activitySlot,
+              priority: -1,
+              locale: nativeEntry.locale as keyof LocaleNamespaceMap,
+              ...(nativeEntry.inject ? { inject: nativeEntry.inject as never } : {}),
+            }, component)
+          } else if (current.length === 0) {
+            standalone = true
+            component = makeComponent()
+            release = slots.register({ name: activitySlot, priority: 10, locale: localeNs }, component)
+          }
+        } while (dirty)
+      } finally {
+        reconciling = false
+      }
+    }
+    const unsubscribeSlot = slots.subscribe(activitySlot, reconcile)
+    const disposeInject = ctx.inject(['miorinNativeRefinement'], () => {
+      nativeRefinementActive = true
+      reconcile()
+      return () => {
+        nativeRefinementActive = false
+        reconcile()
+      }
+    })
+    reconcile()
     return () => {
-      editor.removeEventListener('compositionstart', start)
-      editor.removeEventListener('compositionend', end)
+      unsubscribeSlot()
+      disposeInject.dispose()
+      drop()
     }
-  }, [native])
-  React.useLayoutEffect(() => {
-    setScan(undefined)
-    const previous = resume.current
-    resume.current = undefined
-    if (!text) ignored.current = { text: '', items: [] }
-    if (!scope || !text || !plain || composing) return
-    const scanDraft = () => {
-      const editor = native ? anchor.current?.closest('[data-composer-card]')?.querySelector<HTMLElement>('[data-composer-input]') : source.editor()
-      if (!editor) return
-      const draft = native ? project(editor, source.state) : { text, revision, leaves: [] }
-      if (!draft) return
-      const items = rebaseIgnored(ignored.current.text, draft.text, ignored.current.items)
-      ignored.current = { text: draft.text, items }
-      const matches = visibleMatches(suggestions(scope.index, draft.text), items)
-      if (!matches.length) return
-      // Restore only our own one-item operation, never external edits.
-      let checked: Set<TermMatch> | undefined
-      if (previous?.text === draft.text && previous.version === scope.version) {
-        const byStart = new Map(previous.checked.map(m => [m.start, m]))
-        checked = new Set(matches.filter(m => {
-          const p = byStart.get(m.start)
-          return p && p.from === m.from && p.to === m.to && p.source === m.source
-        }))
-      }
-      setScan({ editor, draft, scope, matches, checked })
-    }
-    // Debounce initial discovery and large pastes. Once visible, refresh
-    // short drafts before paint so the toolbar doesn't jump on each key.
-    if (previous || (scan && text.length <= 4096)) { scanDraft(); return }
-    const timer = window.setTimeout(scanDraft, 160)
-    return () => window.clearTimeout(timer)
-  }, [scope, native, text, revision, plain, composing])
-  const active = scan && scan.scope === scope && scan.draft.revision === revision && (native || scan.draft.text === text) && plain && !composing
-  const hasHighlight = Boolean(native && active)
-  const dropHighlightRule = React.useRef<(() => void) | undefined>(undefined)
-  React.useLayoutEffect(() => () => {
-    dropHighlightRule.current?.()
-    dropHighlightRule.current = undefined
-  }, [name, registerHighlight])
-  React.useLayoutEffect(() => {
-    if (hasHighlight && !dropHighlightRule.current) {
-      dropHighlightRule.current = registerHighlight?.(name)
-    }
-  }, [hasHighlight, name, registerHighlight])
-  return <>
-    {native && <span hidden ref={anchor} />}
-    {notice && <Toast key={notice} text={notice} onDone={() => notify(undefined)} />}
-    {active && <Review source={source} t={t} key={`${revision}-${scope.version}`} scan={scan} name={name}
-      resume={resume} notify={notify}
-      ignore={item => { ignored.current.items = [...ignored.current.items, item] }} />}
-  </>
-}
-
-function Review({ scan, name, t, source, ignore, resume, notify }: {
-  scan: Scan, name: string, t: Translate<Label>, source: Source, ignore(item: TermMatch): void
-  resume: React.RefObject<Continuation | undefined>, notify(message: string): void
-}) {
-  const { draft, editor, scope } = scan
-  const [matches, setMatches] = React.useState(scan.matches)
-  const [selected, choose] = React.useState(() => scan.checked ?? new Set(matches.filter(m => m.preselect)))
-  const [open, setOpen] = React.useState(!!scan.checked)
-  const keyboardOpen = React.useRef(false)
-  const trigger = React.useRef<HTMLButtonElement>(null)
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState(false)
-  const running = React.useRef<AbortController>(undefined)
-  const ranges = React.useMemo(() => rangesFor(draft.leaves, matches), [draft, matches])
-  const native = 'state' in source
-  React.useLayoutEffect(() => native && !open ? highlight(name, ranges) : undefined, [native, open, editor, name, ranges])
-  React.useLayoutEffect(() => () => running.current?.abort(), [])
-  const close = React.useCallback(() => {
-    running.current?.abort()
-    setOpen(false)
-  }, [])
-
-  function toggle(item: TermMatch, value: boolean) {
-    const next = new Set(selected)
-    if (value) next.add(item)
-    else next.delete(item)
-    choose(next)
-  }
-  async function commit(items: TermMatch[], action: 'apply' | 'accept' = 'apply') {
-    if (running.current) return
-    const controller = running.current = new AbortController()
-    setBusy(true)
-    setError(false)
-    try {
-      await verifyGlossary(scope, request => glossaryRequest(request, controller.signal))
-      if (controller.signal.aborted) return
-      if (!editor.isConnected) throw new Error('changed')
-      if (native) {
-        if (source.inputActions.captureInsertion().draftRev !== draft.revision
-          || project(editor, source.state)?.text !== draft.text) throw new Error('changed')
-      } else if (source.editor() !== editor || source.read() !== draft.text) throw new Error('changed')
-      const item = items[0]
-      if (open && action === 'accept' && matches.length > 1) {
-        const text = draft.text.slice(0, item.start) + item.to + draft.text.slice(item.end)
-        const delta = item.to.length - item.from.length
-        const checked = [...selected].filter(m => m !== item).map(m => m.start < item.start ? m
-          : { ...m, start: m.start + delta, end: m.end + delta })
-        resume.current = { text, version: scope.version, checked }
-      }
-      const applied = native ? applySelection(source.inputActions, draft, items) : applyTextSelection(source, items)
-      if (!applied) throw new Error('changed')
-      setOpen(false)
-    } catch {
-      resume.current = undefined
-      if (!controller.signal.aborted) { setError(true); notify(t('error')); refreshGlossary() }
-    } finally {
-      running.current = undefined
-      setBusy(false)
-    }
-  }
-  function actions(item: TermMatch) {
-    return <div className="dg-actions">
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void commit([item], 'accept')}>{t('accept')}</Button>
-      <Button size="sm" disabled={busy} onClick={() => {
-        ignore(item)
-        toggle(item, false)
-        setMatches(matches.filter(other => other !== item))
-      }}>{t('ignore')}</Button>
-    </div>
-  }
-  if (!matches.length) return null
-  const count = matches.length
-  const title = `${t('review')} · ${count}`
-  return <>
-    <Tooltip label={title} side="top" portal>
-      <button type="button" ref={trigger} className="dg-trigger" aria-label={title} aria-expanded={open}
-        aria-controls={open ? name : undefined}
-        onKeyDown={event => { if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() } }}
-        onMouseDown={e => e.preventDefault()} onClick={event => {
-          if (open) return close()
-          if (!editor.isConnected || (!native && (source.editor() !== editor || source.read() !== draft.text))) return notify(t('error'))
-          keyboardOpen.current = event.detail === 0
-          choose(new Set(matches.filter(item => item.preselect)))
-          setOpen(true)
-        }}>
-        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"
-          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M2 14 6.5 3 11 14M4 10h5M11 9l2.2 2.2L18 5.5M2 17h9" />
-        </svg><span>{t('review')}</span>{count}
-      </button>
-    </Tooltip>
-    {native && !open && <Hover editor={editor} ranges={ranges}>{item => <>
-      <div className="dg-pair"><span>{item.from} → <strong>{item.to}</strong></span> <small>{t(item.source)}</small></div>
-      {actions(item)}
-    </>}</Hover>}
-    {open && <InPlaceReview editor={editor} trigger={trigger} id={name} label={title} hint={t('hint')}
-      keyboard={keyboardOpen.current} onClose={close} onReviewChange={native ? undefined : source.onReviewChange}>
-      {error && <div className="dg-error" role="alert">{t('error')}</div>}
-      <InlineTermReview text={draft.text} items={matches} disabled={busy} autoFocus={keyboardOpen.current}
-        previousLabel={t('previousTerm')} nextLabel={t('nextTerm')} source={item => t(item.source)}
-        renderContext={value => value.replace(/\ufffc+/gu, '…')} isSelected={item => selected.has(item)} onToggle={toggle}>
-        {item => <>
-          {actions(item)}
-          <div className="dg-batch">
-            {count > 1 && <Button size="sm" disabled={busy} onClick={() => choose(new Set(selected.size === count ? [] : matches))}>
-              {t(selected.size === count ? 'clear' : 'select')}
-            </Button>}
-            <Button size="sm" onClick={close}>{t('close')}</Button>
-            <Button size="sm" variant="primary" disabled={!selected.size || busy}
-              onClick={() => void commit(matches.filter(item => selected.has(item)))}>{t('apply')} · {selected.size}</Button>
-          </div>
-        </>}
-      </InlineTermReview>
-    </InPlaceReview>}
-  </>
+  })
 }

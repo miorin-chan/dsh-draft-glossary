@@ -74,6 +74,9 @@ importers:
       '@miorin/dsh-plugin-test-kit':
         specifier: 0.1.2
         version: 0.1.2(jsdom@26.1.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@miorin/dsh-voice-dictation':
+        specifier: file:../../packages/dsh-voice-dictation
+        version: file:../../packages/dsh-voice-dictation
       '@miorin/text-morphisms':
         specifier: file:../../packages/text-morphisms
         version: file:../../packages/text-morphisms(react@19.3.1)
@@ -590,6 +593,10 @@ packages:
         optional: true
       react-dom:
         optional: true
+
+  '@miorin/dsh-voice-dictation@file:../../packages/dsh-voice-dictation':
+    resolution: {directory: ../../packages/dsh-voice-dictation, type: directory}
+    engines: {node: ^22.18.0 || >=24.11.0}
 
   '@miorin/text-morphisms@file:../../packages/text-morphisms':
     resolution: {directory: ../../packages/text-morphisms, type: directory}
@@ -1305,6 +1312,8 @@ snapshots:
       jsdom: 26.1.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
+
+  '@miorin/dsh-voice-dictation@file:../../packages/dsh-voice-dictation': {}
 
   '@miorin/text-morphisms@file:../../packages/text-morphisms(react@19.3.1)':
     optionalDependencies:

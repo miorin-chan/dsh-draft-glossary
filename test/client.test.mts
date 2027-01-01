@@ -5,61 +5,107 @@ import {
   createTestContext,
   installDomEnvironment,
   loadClientBundle,
+  type ReactLike,
 } from '@miorin/dsh-plugin-test-kit'
+import type { VoiceGlossaryService } from '@miorin/dsh-voice-dictation'
 
 const CLIENT_BUNDLE_URL = new URL('../client.js', import.meta.url)
-const bundle = loadClientBundle(CLIENT_BUNDLE_URL, {
-  expectedId: '@miorin/dsh-draft-glossary',
-})
-const plugin = bundle.plugin
+const primitives = '@deepseek-ai/dsh-client-ui-primitives'
 
-test('declares the services it injects', () => {
-  assert.ok(Array.isArray(plugin.inject), 'inject must be an array')
-  assert.deepEqual(plugin.inject, ['locale', 'slots', 'configForms'])
-})
+function loadBundle(ui?: Record<string, unknown>, react?: ReactLike) {
+  return loadClientBundle(CLIENT_BUNDLE_URL, {
+    expectedId: '@miorin/dsh-draft-glossary',
+    react,
+    modules: {
+      'react-dom': { createPortal: (child: unknown) => child },
+      ...(ui ? { [primitives]: ui } : {}),
+    },
+  })
+}
 
-test('registers its labels, config subscription, and releases them on unload', () => {
-  const ctx = createTestContext()
-  plugin.apply(ctx)
+function withFlatSlotEntries(ctx: ReturnType<typeof createTestContext>) {
+  const cache = new WeakMap<object, Record<string, unknown>>()
+  const flatten = (entry: { options: Record<string, unknown>; component: unknown }) => {
+    let wrapped = cache.get(entry)
+    if (!wrapped) {
+      wrapped = { ...entry.options, options: entry.options, component: entry.component }
+      cache.set(entry, wrapped)
+    }
+    return wrapped
+  }
+  const origEntries = ctx.slots.entries.bind(ctx.slots)
+  const origEntriesOfSlot = ctx.slots.entriesOfSlot.bind(ctx.slots)
+  ctx.slots.entries = (slotName => origEntries(slotName).map(flatten)) as typeof ctx.slots.entries
+  ctx.slots.entriesOfSlot = (slotName => origEntriesOfSlot(slotName).map(flatten)) as typeof ctx.slots.entriesOfSlot
+  return ctx
+}
 
-  assert.equal(ctx.slots.has('conversation.input.right'), true)
+function makeUi(react: ReactLike) {
+  const h = react.createElement
+  const icon = () => null
+  return {
+    Button: ({ size: _s, style, ...props }: Record<string, unknown>) => h('button', { ...props, style }),
+    Tooltip: ({ label, children }: { label: string; children: unknown }) => h('span', { 'data-tooltip': label }, children),
+    StateDot: () => h('i', { 'data-dot': '' }),
+    Toast: ({ text }: { text: string }) => h('div', { role: 'alert' }, text),
+    IconCheckOutlineRegular: icon,
+    IconRefreshOutlineRegular: icon,
+    IconSparkleRegular: icon,
+  }
+}
+
+test('declares the services it injects and provides miorinDraftGlossary cleanly', () => {
+  const bundle = loadBundle()
+  assert.deepEqual(bundle.plugin.inject, ['locale', 'slots', 'configForms'])
+  const ctx = withFlatSlotEntries(createTestContext())
+  let provided: VoiceGlossaryService | undefined
+  const rawProvide = ctx.provide.bind(ctx)
+  ctx.provide = ((name: string, value: unknown) => {
+    if (name === 'miorinDraftGlossary') provided = value as VoiceGlossaryService
+    return rawProvide(name, value)
+  }) as typeof ctx.provide
+  bundle.plugin.apply(ctx)
+
   assert.equal(ctx.slots.has('plugins.bundle.config'), true)
-  assert.equal(ctx.slots.size, 2)
-  const { options, component } = ctx.slots.factory('dsh-draft-glossary.review')!
-  assert.deepEqual(options, { name: 'dsh-draft-glossary.review', scope: 'root', inline: true, locale: 'dsh-draft-glossary' })
-  const key = (contextId: string, workspaceId: string | null, text: string) => component({ contextId, workspaceId, text }).key
-  assert.equal(key('note', null, 'a'), key('note', null, 'b'))
-  assert.notEqual(key('note', null, 'a'), key('other', null, 'a'))
-  assert.notEqual(key('note', null, 'a'), key('note', 'workspace', 'a'))
-  assert.ok(ctx.locale.hasNamespace('dsh-draft-glossary'), 'locale labels are registered under the plugin id')
+  assert.equal(ctx.slots.factorySize, 0)
+  assert.ok(provided && typeof provided.match === 'function' && typeof provided.subscribe === 'function')
+  assert.ok(ctx.locale.hasNamespace('dsh-draft-glossary'))
   assertEightLocaleParity(ctx.locale.getNamespace('dsh-draft-glossary'))
 
   ctx.disposeSync()
   assert.equal(ctx.slots.size, 0)
-  assert.equal(ctx.slots.factorySize, 0)
-  assert.equal(ctx.locale.hasNamespace('dsh-draft-glossary'), false, 'disposing removes the locale namespace')
+  assert.equal(ctx.locale.hasNamespace('dsh-draft-glossary'), false)
   ctx.assertClean()
 })
 
-class FakeCSSStyleSheet {
-  cssRules: { cssText: string }[] = []
-  insertCount = 0
-  throwOnInsert = false
-  insertRule(rule: string, index = this.cssRules.length) {
-    this.insertCount++
-    if (this.throwOnInsert) throw new SyntaxError('Unsupported selector')
-    this.cssRules.splice(index, 0, { cssText: rule })
-    return index
-  }
-  deleteRule(index: number) { this.cssRules.splice(index, 1) }
-}
+test('standalone activity slot wraps voice-input, falls back when absent, and yields to miorinNativeRefinement', () => {
+  const ctx = withFlatSlotEntries(createTestContext())
+  const bundle = loadBundle(makeUi({ createElement: () => null } as unknown as ReactLike))
+  bundle.plugin.apply(ctx)
 
-class FakeHighlight extends Set<unknown> {}
+  const slot = 'conversation.input.activity'
+  const entries = () => ctx.slots.entries(slot)
+  assert.equal(entries().length, 1, 'mounts standalone when voice-input is absent')
+  assert.equal(entries()[0].options.priority, 10)
 
-interface TrackedStyleElement extends HTMLStyleElement {
-  writes: number
-  fakeSheet: FakeCSSStyleSheet
-}
+  const removeNative = ctx.slots.register({ name: slot, locale: 'voice-input' }, function Native() {})
+  assert.equal(entries().filter(e => e.options.priority === -1).length, 1, 'wraps late voice-input')
+
+  ctx.setService('miorinNativeRefinement', true)
+  assert.equal(entries().filter(e => e.options.priority === -1).length, 0, 'yields when dictation-refine owns native slot')
+  assert.equal(entries().filter(e => e.options.priority === 10).length, 0)
+
+  ctx.removeService('miorinNativeRefinement')
+  assert.equal(entries().filter(e => e.options.priority === -1).length, 1, 'reclaims wrapper after dictation-refine unloads')
+
+  removeNative()
+  assert.equal(entries().length, 1)
+  assert.equal(entries()[0].options.priority, 10)
+
+  ctx.disposeSync()
+  assert.equal(entries().length, 0)
+  ctx.assertClean()
+})
 
 function swapGlobal(name: string, value: unknown): () => void {
   const previous = Object.getOwnPropertyDescriptor(globalThis, name)
@@ -70,419 +116,147 @@ function swapGlobal(name: string, value: unknown): () => void {
   }
 }
 
-function tagsOf(container: Element): string[] {
-  return [...container.querySelectorAll('*')].map(el => (
-    el.tagName.toLowerCase() + ((el as HTMLElement).hidden ? '[hidden]' : '')
-  ))
-}
-
-function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'workspace' | 'base' }[] = []) {
+test('standalone composer glossary applies preselected terms immediately, keeps aliases optional, and restores on undo', async (t: TestContext) => {
   const dom = installDomEnvironment({ fromUrl: import.meta.url })
-  const highlights = new Map<string, FakeHighlight>()
   const timers = new Map<number, () => void>()
   let timerId = 0
-  let headAppends = 0
-  const createdStyles: TrackedStyleElement[] = []
-
-  const origCreateElement = dom.document.createElement.bind(dom.document)
-  const origAppendChild = dom.document.head.appendChild.bind(dom.document.head)
-  const origTextContentDesc = Object.getOwnPropertyDescriptor(dom.window.Node.prototype, 'textContent')!
-
-  const wrapStyle = (el: HTMLStyleElement): TrackedStyleElement => {
-    const tracked = el as TrackedStyleElement
-    tracked.writes = 0
-    tracked.fakeSheet = new FakeCSSStyleSheet()
-    Object.defineProperty(tracked, 'textContent', {
-      get: () => origTextContentDesc.get!.call(tracked),
-      set: (value: string | null) => {
-        tracked.writes += 1
-        origTextContentDesc.set!.call(tracked, value)
-      },
-      configurable: true,
-    })
-    Object.defineProperty(tracked, 'sheet', {
-      get: () => (tracked.isConnected ? tracked.fakeSheet : null),
-      configurable: true,
-    })
-    createdStyles.push(tracked)
-    return tracked
-  }
-
-  dom.document.createElement = ((tag: string, options?: ElementCreationOptions) => {
-    const el = origCreateElement(tag, options)
-    return tag.toLowerCase() === 'style' ? wrapStyle(el as HTMLStyleElement) : el
-  }) as typeof dom.document.createElement
-
-  dom.document.head.appendChild = (<T extends Node>(node: T): T => {
-    headAppends += 1
-    return origAppendChild(node)
-  }) as typeof dom.document.head.appendChild
-
-  Object.defineProperty(dom.window.CSS, 'highlights', {
-    value: highlights,
-    configurable: true,
-    writable: true,
-  })
-
-  const restoreGlobals = [
-    swapGlobal('Text', dom.window.Text),
-    swapGlobal('Highlight', FakeHighlight),
-    swapGlobal('CSS', dom.window.CSS),
-    swapGlobal('BroadcastChannel', undefined),
-    swapGlobal('fetch', async () => new Response(JSON.stringify({ workspaceId: null, version: 'v1', rules, baseEnabled: true }), {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    })),
-  ]
-  const origWinSetTimeout = dom.window.setTimeout
-  const origWinClearTimeout = dom.window.clearTimeout
+  const origSetTimeout = dom.window.setTimeout
+  const origClearTimeout = dom.window.clearTimeout
   Object.defineProperty(dom.window, 'setTimeout', {
-    value: (fn: () => void) => {
-      const id = ++timerId
-      timers.set(id, fn)
-      return id
-    },
-    configurable: true,
-    writable: true,
+    value: (fn: () => void) => { const id = ++timerId; timers.set(id, fn); return id },
+    configurable: true, writable: true,
   })
   Object.defineProperty(dom.window, 'clearTimeout', {
     value: (id: number) => { timers.delete(id) },
-    configurable: true,
-    writable: true,
+    configurable: true, writable: true,
+  })
+  const restoreFetch = swapGlobal('fetch', async () => new Response(JSON.stringify({
+    workspaceId: null,
+    version: 'v1',
+    baseEnabled: true,
+    rules: [
+      { from: 'github', to: 'GitHub', source: 'base' },
+      { from: '米奥林', to: 'Miorin', source: 'global' },
+    ],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  const restoreBc = swapGlobal('BroadcastChannel', undefined)
+
+  const ctx = withFlatSlotEntries(createTestContext())
+  ctx.locale.setLocale('zh')
+  const realBundle = loadBundle()
+  const appBundle = loadBundle(makeUi(realBundle.react), realBundle.react)
+  appBundle.plugin.apply(ctx)
+  const roots = appBundle.createRootManager()
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    roots.unmountAll()
+    ctx.disposeSync()
+    Object.defineProperty(dom.window, 'setTimeout', { value: origSetTimeout, configurable: true, writable: true })
+    Object.defineProperty(dom.window, 'clearTimeout', { value: origClearTimeout, configurable: true, writable: true })
+    restoreBc()
+    restoreFetch()
+    dom.restore()
+  }
+  t.after(() => {
+    cleanup()
+    ctx.assertClean()
   })
 
-  const ctx = createTestContext()
-  const roots = bundle.createRootManager()
-  plugin.apply(ctx)
-  const h = bundle.react.createElement
-
-  const head = {
-    get children() { return [...dom.document.head.querySelectorAll('style[data-plugin="dsh-draft-glossary"]')] as TrackedStyleElement[] },
-    get appends() { return headAppends },
+  const slotEntry = ctx.slots.entries('conversation.input.activity')[0]!
+  let draft = '检查 github 和米奥林'
+  let revision = 1
+  const listeners = new Set<() => void>()
+  const inputActions = {
+    captureInsertion: () => ({ start: 0, end: 0, draftRev: revision }),
+    insertText(text: string, span: { start: number; end: number; draftRev: number }) {
+      if (span.draftRev !== revision) return false
+      draft = draft.slice(0, span.start) + text + draft.slice(span.end)
+      revision++
+      for (const fn of listeners) fn()
+      return true
+    },
   }
-
-  function makeComposer(sessionId: string, draft: string) {
-    const ComposerComponent = ctx.slots.require('conversation.input.right').component
-    const state = { draft, draftRev: 1, phase: 'plain' as const, occurrences: [] as [] }
-    let slotMount: HTMLDivElement | null = null
-    let editorEl: HTMLDivElement | null = null
-    const initEditor = (node: HTMLDivElement | null) => {
-      if (!node || node === editorEl) return
-      editorEl = node
-      Object.defineProperty(node, 'isContentEditable', { value: true, configurable: true })
-      node.replaceChildren()
-      if (draft) {
-        const p = dom.document.createElement('p')
-        p.appendChild(dom.document.createTextNode(draft))
-        node.appendChild(p)
-      }
-    }
-
-    function Host() {
-      return h(
-        'div',
-        { 'data-composer-card': '' },
-        h('div', { 'data-composer-input': '', ref: initEditor }),
-        h('div', { 'data-slot-mount': '', ref: (node: HTMLDivElement | null) => { slotMount = node } }, h(ComposerComponent, {
-          sessionId,
-          useInput: (sel: (s: unknown) => unknown) => sel(state),
-          useWorkspaces: () => null,
-          inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }), insertText: () => true },
-          t: (k: string) => k,
-        })),
-      )
-    }
-
-    // The conversation scroll port also contains the sticky composer.
-    const mounted = roots.mount(h('div', { 'data-conversation-scroll': '' }, h(Host)))
-    return {
-      root: {
-        tags: () => (slotMount ? tagsOf(slotMount) : []),
-        unmount: () => { mounted.unmount() },
-      },
-      get editor() { return editorEl },
-    }
+  const h = appBundle.react.createElement
+  let editorEl: HTMLDivElement | null = null
+  const paintEditor = (node: HTMLDivElement | null) => {
+    if (!node) return
+    editorEl = node
+    Object.defineProperty(node, 'isContentEditable', { value: true, configurable: true })
+    node.replaceChildren()
+    const p = dom.document.createElement('p')
+    p.appendChild(dom.document.createTextNode(draft))
+    node.appendChild(p)
   }
-
-  function makeTextReview(contextId: string, text: string) {
-    const factory = ctx.slots.factory('dsh-draft-glossary.review')!.component
-    const replacements: [string, string][] = []
-    const events: boolean[] = []
-    const field = dom.document.createElement('textarea')
-    field.value = text
-    const form = dom.document.createElement('form')
-    form.append(field)
-    dom.document.body.append(form)
-    const renderReview = () => factory({
-      contextId, workspaceId: null, text, read: () => field.value, t: (k: string) => k,
-      editor: () => field, onReviewChange: (open: boolean) => events.push(open),
-      replace(expected: string, next: string) { replacements.push([expected, next]); return true },
-    })
-    const mounted = roots.mount(renderReview())
-    return {
-      replacements, field, events,
-      rerender: () => mounted.rerender(renderReview()),
-      trigger: () => mounted.container.querySelector<HTMLButtonElement>('.dg-trigger')!,
-      tags: () => tagsOf(mounted.container),
-      unmount: () => { mounted.unmount() },
-    }
+  function Host() {
+    const [, tick] = appBundle.react.useState(0)
+    appBundle.react.useEffect(() => {
+      const bump = () => tick(n => n + 1)
+      listeners.add(bump)
+      return () => { listeners.delete(bump) }
+    }, [])
+    return h('div', { 'data-composer-card': '' },
+      h('div', { 'data-composer-input': '', ref: (node: HTMLDivElement | null) => paintEditor(node) }),
+      h(slotEntry.component, {
+        sessionId: 's1',
+        useInput: (sel: (s: unknown) => unknown) => sel({ draft, draftRev: revision, phase: 'plain', occurrences: [] }),
+        useWorkspaces: () => null,
+        inputActions,
+        locked: false,
+        onActiveChange() {},
+      }))
   }
-
-  async function flush() {
+  const flush = async () => {
     for (let i = 0; i < 4; i++) {
-      await roots.act(async () => {
-        await new Promise(resolve => setImmediate(resolve))
-      })
+      await roots.act(async () => { await new Promise(resolve => setImmediate(resolve)) })
       await roots.act(async () => {
         for (const [id, fn] of [...timers]) { timers.delete(id); fn() }
         await new Promise(resolve => setImmediate(resolve))
       })
     }
   }
-
-  function restore() {
-    roots.unmountAll()
-    ctx.disposeSync()
-    ctx.assertClean()
-    Object.defineProperty(dom.window, 'setTimeout', { value: origWinSetTimeout, configurable: true, writable: true })
-    Object.defineProperty(dom.window, 'clearTimeout', { value: origWinClearTimeout, configurable: true, writable: true })
-    for (const fn of restoreGlobals.reverse()) fn()
-    dom.restore()
+  try {
+    const mounted = roots.mount(h(Host))
+    await flush()
+    if (editorEl) paintEditor(editorEl)
+    const trigger = mounted.container.querySelector<HTMLButtonElement>('[data-voice-action="glossary"]')
+    assert.ok(trigger, 'proactive glossary button should appear')
+    await roots.act(async () => { trigger.click() })
+    await flush()
+    if (editorEl) paintEditor(editorEl)
+    await flush()
+    assert.equal(draft, '检查 GitHub 和米奥林', 'preselect:true applies on open while alias stays untouched')
+    const overlay = mounted.container.querySelector('[data-voice-review]')
+    assert.ok(overlay, 'shared refinement overlay mounts in place')
+    const edits = overlay.querySelectorAll<HTMLElement>('[data-voice-edit]')
+    assert.equal(edits.length, 2)
+    assert.equal(edits[0].getAttribute('aria-pressed'), 'true')
+    assert.equal(edits[1].getAttribute('aria-pressed'), 'false')
+    // Clicking the alias adopts it directly in the draft.
+    await roots.act(async () => { edits[1].click() })
+    await flush()
+    assert.equal(draft, '检查 GitHub 和Miorin')
+    // Undo reverts both edits cleanly back to the original draft.
+    const undo = mounted.container.querySelector<HTMLButtonElement>('[data-voice-action="undo"]')
+    assert.ok(undo, 'undo action should be shown while overlay is open')
+    await roots.act(async () => { undo.click() })
+    await flush()
+    assert.equal(draft, '检查 github 和米奥林')
+    // Re-adopt both edits, then Escape closes the overlay and keeps the displayed draft.
+    const redo = mounted.container.querySelector<HTMLButtonElement>('[data-voice-action="redo"]')
+    assert.ok(redo, 'redo action should be shown after reverting all edits')
+    await roots.act(async () => { redo.click() })
+    await flush()
+    assert.equal(draft, '检查 GitHub 和Miorin')
+    await roots.act(async () => {
+      editorEl!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await flush()
+    assert.ok(!mounted.container.querySelector('[data-voice-review]'))
+    assert.equal(draft, '检查 GitHub 和Miorin')
+    assert.ok(mounted.container.querySelector('[data-voice-action="compare"]'), 'adopted edits remain in compare button')
+  } finally {
+    cleanup()
   }
-
-  return { head, highlights, ctx, makeComposer, makeTextReview, act: roots.act, flush, restore }
-}
-
-async function setupHover(t: TestContext) {
-  const env = setupDomEnv([{ from: 'github', to: 'GitHub', source: 'base' }])
-  t.after(env.restore)
-  t.after(swapGlobal('AbortController', window.AbortController))
-  t.after(swapGlobal('AbortSignal', window.AbortSignal))
-  t.after(swapGlobal('innerWidth', window.innerWidth))
-  // jsdom provides neither popovers nor layout for the highlighted range.
-  HTMLElement.prototype.showPopover = function () { this.dataset.open = '' }
-  HTMLElement.prototype.hidePopover = function () { delete this.dataset.open }
-  const { editor } = env.makeComposer('s1', '检查 github 上的项目')
-  await env.flush()
-  assert.ok(editor)
-  const [range] = env.highlights.values().next().value ?? []
-  assert.ok(range instanceof window.Range)
-  Object.assign(range, { getClientRects: () => [new window.DOMRect(10, 30, 60, 20)] })
-  const move = () => editor.dispatchEvent(Object.assign(new MouseEvent('pointermove', {
-    clientX: 40, clientY: 40,
-  }), { pointerType: 'mouse' }))
-  const panel = () => document.querySelector('.dg-hover[data-open]')
-  const chat = editor.closest('[data-conversation-scroll]')!
-  return { editor, chat, move, panel, act: env.act, flush: env.flush }
-}
-
-test('chat scroll leaves a pending hover on its original timer', async t => {
-  const { chat, move, panel, flush } = await setupHover(t)
-  const timer = t.mock.method(window, 'setTimeout')
-  move()
-  assert.ok(!panel())
-  chat.dispatchEvent(new Event('scroll'))
-  assert.equal(timer.mock.callCount(), 1)
-  await flush()
-  assert.match(panel()?.textContent ?? '', /github → GitHub/u)
-})
-
-test('chat scroll preserves the open suggestion and its actions', async t => {
-  const { chat, move, panel, flush, act } = await setupHover(t)
-  move()
-  await flush()
-  const original = panel()
-  assert.ok(original)
-  act(() => { chat.dispatchEvent(new Event('scroll')) })
-  assert.ok(panel() === original)
-  const actions = original.querySelectorAll('button')
-  assert.equal(actions.length, 2)
-  // The popover also lives under the composer card, outside the editor.
-  act(() => { original.dispatchEvent(new Event('scroll')) })
-  assert.ok(panel() === original)
-  act(() => { actions[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-  assert.ok(!panel())
-})
-
-test('editor scroll, edits and exit cancel pending and visible suggestions', async t => {
-  const { editor, move, panel, flush, act } = await setupHover(t)
-  for (const [target, event] of [
-    [editor, new Event('scroll')], [editor.parentElement!, new Event('scroll')],
-    [editor.firstElementChild!, new Event('scroll')], [document, new Event('scroll', { bubbles: true })],
-    [window, new Event('scroll')], [window, new Event('resize')],
-    [editor, new Event('input')], [editor, new KeyboardEvent('keydown', { key: 'Escape' })],
-    [editor, new Event('pointerdown')], [editor, new Event('pointerleave')],
-  ] as const) {
-    move()
-    act(() => { target.dispatchEvent(event) })
-    await flush()
-    assert.ok(!panel(), `${event.type} should cancel the pending suggestion`)
-    move()
-    await flush()
-    assert.ok(panel())
-    act(() => { target.dispatchEvent(event) })
-    await flush()
-    assert.ok(!panel(), `${event.type} should close the suggestion`)
-  }
-})
-
-test('mounts one static head stylesheet reused across session remounts with an inert anchor and cleans up on dispose', t => {
-  const env = setupDomEnv()
-  t.after(env.restore)
-
-  assert.equal(env.head.children.length, 1)
-  const styleNode = env.head.children[0]!
-  assert.equal(styleNode.dataset.plugin, 'dsh-draft-glossary')
-  assert.match(styleNode.textContent ?? '', /\.dg-trigger\{/u)
-  assert.match(styleNode.textContent ?? '', /\.dg-review\{/u)
-  assert.equal(env.head.appends, 1)
-  assert.equal(styleNode.writes, 1)
-
-  const s1 = env.makeComposer('s1', '')
-  assert.ok(s1.root.tags().includes('span[hidden]'))
-  assert.ok(!s1.root.tags().includes('style'))
-  s1.root.unmount()
-
-  const s2 = env.makeComposer('s2', '')
-  s2.root.unmount()
-  const s3 = env.makeComposer('s3', '')
-
-  assert.equal(env.head.children.length, 1)
-  assert.ok(env.head.children[0] === styleNode)
-  assert.equal(env.head.appends, 1)
-  assert.equal(styleNode.writes, 1)
-  assert.equal(styleNode.fakeSheet.insertCount, 0)
-
-  env.ctx.disposeSync()
-  assert.equal(env.head.children.length, 0)
-  assert.ok(!styleNode.sheet)
-  s3.root.unmount()
-  assert.equal(env.head.children.length, 0)
-})
-
-test('the plain-text slot previews masked references and submits only the chosen occurrences to its editor', async t => {
-  const env = setupDomEnv([
-    { from: 'github', to: 'GitHub', source: 'base' },
-    { from: '米奥林', to: 'Miorin', source: 'global' },
-  ])
-  t.after(env.restore)
-  const draft = '🙂 github \ufffc\ufffc 米奥林\ngithub'
-  const view = env.makeTextReview('note-1', draft)
-  await env.flush()
-  const click = (el: HTMLButtonElement) => env.act(() => { el.click() })
-  click(document.querySelector<HTMLButtonElement>('.dg-trigger')!)
-  await env.flush()
-  const terms = document.querySelector('.dg-review .tm-terms-text')
-  assert.ok(terms, 'the plain-text editor must use the shared inline preview')
-  assert.ok(view.field.parentElement?.contains(terms))
-  assert.ok(!document.querySelector('[role=dialog]'))
-  assert.deepEqual(view.events, [true])
-  assert.equal(terms.textContent, '🙂 github→GitHub … 米奥林→Miorin\ngithub→GitHub')
-  const options = terms.querySelectorAll<HTMLButtonElement>('button[data-term-start]')
-  click(options[0]!)
-  click(options[1]!)
-  assert.deepEqual(view.replacements, [])
-  click([...document.querySelectorAll<HTMLButtonElement>('.dg-review button')].find(b => b.textContent === 'apply · 2')!)
-  await env.flush()
-  assert.deepEqual(view.replacements, [[draft, '🙂 github \ufffc\ufffc Miorin\nGitHub']])
-  assert.deepEqual(view.events, [true, false])
-  assert.ok(!document.querySelector('[data-term-review]'))
-})
-
-test('review stays at its own input and closes without changing its neighbours or writing stale terms', async t => {
-  const env = setupDomEnv([{ from: 'github', to: 'GitHub', source: 'base' }])
-  t.after(env.restore)
-  const note = env.makeTextReview('note-2', 'github')
-  const other = env.makeTextReview('note-3', 'github')
-  await env.flush()
-  const open = () => env.act(() => { note.trigger().click() })
-  open()
-  const here = () => note.field.parentElement?.querySelector<HTMLElement>('[data-term-review]')
-  assert.ok(here())
-  const term = here()!.querySelector<HTMLButtonElement>('[data-term-start]')!
-  term.focus()
-  note.rerender()
-  assert.deepEqual(note.events, [true])
-  assert.ok(document.activeElement === term)
-  assert.ok(!other.field.parentElement?.querySelector('[data-term-review]'))
-  assert.deepEqual(other.events, [])
-  const key = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-  env.act(() => { here()!.dispatchEvent(key) })
-  assert.ok(key.defaultPrevented)
-  assert.ok(!here())
-  assert.ok(document.activeElement === note.trigger())
-  assert.equal(note.field.value, 'github')
-  open()
-  const apply = [...here()!.querySelectorAll('button')].find(b => b.textContent === 'apply · 1')!
-  env.act(() => { apply.click(); note.field.value = 'new' })
-  await env.flush()
-  assert.deepEqual(note.replacements, [])
-  note.unmount()
-  assert.deepEqual(note.events, [true, false, true, false])
-  assert.ok(!here())
-  assert.equal(other.field.value, 'github')
-  assert.deepEqual(other.events, [])
-})
-
-test('isolates per-editor highlights and ::highlight rules across Composer and TextReview without leaking rules', async t => {
-  const env = setupDomEnv([{ from: 'github', to: 'GitHub', source: 'global' }])
-  t.after(env.restore)
-
-  const styleNode = env.head.children[0]!
-  const sheet = styleNode.fakeSheet
-
-  const c1 = env.makeComposer('s1', 'check github now')
-  const c2 = env.makeComposer('s2', 'fix github typo')
-  const textReview = env.makeTextReview('note-1', 'check github')
-  await env.flush()
-
-  assert.equal(env.head.children.length, 1)
-  assert.equal(env.head.appends, 1)
-  assert.equal(styleNode.writes, 1)
-
-  assert.ok(!c1.root.tags().includes('style'))
-  assert.ok(!c2.root.tags().includes('style'))
-  assert.ok(!textReview.tags().includes('style'))
-  assert.ok(!textReview.tags().includes('span[hidden]'))
-  assert.ok(textReview.tags().includes('button'))
-
-  assert.equal(env.highlights.size, 2)
-  const [name1, name2] = [...env.highlights.keys()]
-  assert.notEqual(name1, name2)
-  assert.match(name1, /^draft-glossary-/u)
-  assert.match(name2, /^draft-glossary-/u)
-  assert.equal(sheet.cssRules.length, 2)
-  assert.match(sheet.cssRules[0]!.cssText, new RegExp(`^::highlight\\(${name1}\\)`, 'u'))
-  assert.match(sheet.cssRules[1]!.cssText, new RegExp(`^::highlight\\(${name2}\\)`, 'u'))
-
-  textReview.unmount()
-  assert.equal(env.highlights.size, 2)
-  assert.equal(sheet.cssRules.length, 2)
-
-  c1.root.unmount()
-  assert.equal(env.highlights.has(name1), false)
-  assert.equal(env.highlights.has(name2), true)
-  assert.equal(sheet.cssRules.length, 1)
-  assert.match(sheet.cssRules[0]!.cssText, new RegExp(`^::highlight\\(${name2}\\)`, 'u'))
-
-  c2.root.unmount()
-  assert.equal(env.highlights.size, 0)
-  assert.equal(sheet.cssRules.length, 0)
-  assert.equal(env.head.children.length, 1)
-})
-
-test('tolerates unsupported ::highlight insertRule errors and cleans up cleanly on dispose', async t => {
-  const env = setupDomEnv([{ from: 'github', to: 'GitHub', source: 'global' }])
-  t.after(env.restore)
-  const styleNode = env.head.children[0]!
-  styleNode.fakeSheet.throwOnInsert = true
-
-  const c1 = env.makeComposer('s1', 'check github')
-  await env.flush()
-  assert.equal(env.highlights.size, 1)
-  assert.equal(styleNode.fakeSheet.cssRules.length, 0)
-
-  env.ctx.disposeSync()
-  assert.equal(env.head.children.length, 0)
-  c1.root.unmount()
-  assert.equal(env.highlights.size, 0)
 })

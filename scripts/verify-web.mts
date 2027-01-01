@@ -252,14 +252,15 @@ await runDisposableWebProfile({
     const typescript = text.indexOf('typescript'), acronym = text.indexOf('A P I'), alias = text.indexOf('单元侧试')
     await page.session.send('Input.insertText', { text })
     const card = '[data-composer-card]'
-    const trigger = `${card} .dg-trigger`
+    const trigger = `${card} [data-voice-action="glossary"]`
     const title = (n: number) => `${english ? 'Review terms' : '术语校对'} · ${n}`
     const draft = () => page.eval(`document.querySelector('${editor}').textContent`)
     const count = (n: number) => page.waitFor(`${q(trigger)}?.getAttribute('aria-label') === ${JSON.stringify(title(n))}`, 4000)
     await wait(trigger)
     await count(5)
     assert.equal(await draft(), text)
-    assert.equal(await page.eval(`[...CSS.highlights.values()].at(-1).size`), 5)
+    assert.equal(await page.eval(`document.querySelectorAll('.dg-hover').length`), 0)
+    assert.equal(await page.eval(`[...CSS.highlights.keys()].some(k => k.startsWith('draft-glossary-'))`), false)
     const checkSharing = async () => {
       const counts = translate('wsCounts', { rules: 1, examples: 1 })
       const workspaceRow = `${panel} [data-workspace-id]`
@@ -302,30 +303,22 @@ await runDisposableWebProfile({
       await page.waitFor(`${JSON.stringify(preview)}.every(text => ${q(panel)}?.innerText.includes(text))`)
       await clickControl(page, byText(labels.closePreview, `${panel} button`), 'close source preview')
     }
-    const review = `${card} .dg-review[data-term-review][role=group]`
-    const preview = `${review} .tm-terms`
-    const passage = `${preview} .tm-terms-text`
-    const term = `${passage} button[data-term-start]`
-    const at = (start: number) => `${passage} button[data-term-start="${start}"]`
-    const focused = (start: number) => wait(`${at(start)}[aria-current=true]:focus`)
+    const review = `${card} [data-voice-review]`
+    const editSpan = `${review} [data-voice-edit]`
+    const undoBtn = `${card} [data-voice-action="undo"]`
+    const redoBtn = `${card} [data-voice-action="redo"]`
+    const doneBtn = `${card} [data-voice-action="done"]`
+    const compareBtn = `${card} [data-voice-action="compare"]`
     const inline = async () => {
-      await wait(term)
-      await page.waitFor(`${q(review)}?.getAnimations().every(a => a.playState !== 'running')`)
-      const n = Number(await page.eval(`document.querySelectorAll('${term}').length`))
-      assert.equal(await page.eval(`${q(review)}.getAttribute('aria-label')`), title(n))
-      assert.ok(!await page.eval(`${q(review)}.innerText.includes(${JSON.stringify(title(n))})`), 'No visible review title')
-      assert.ok(await page.eval(`${q(trigger)}.matches('[aria-expanded=true]:not([aria-haspopup])')`))
-      assert.ok(await page.eval(`${q(review)}.nextElementSibling === window.reviewEditor
-        && window.reviewEditor === ${q(editor)} && getComputedStyle(window.reviewEditor).display === 'none'`),
-        'Review must replace the original editor in place')
-      assert.equal(await page.eval(`document.querySelectorAll('.dg-review, [data-term-review]').length`), 1)
+      await wait(editSpan)
+      assert.ok(await page.eval(`${q(editor)} === window.reviewEditor && ${q(editor)}.checkVisibility()`),
+        'Review must keep the original editor mounted in place')
+      assert.equal(await page.eval(`document.querySelectorAll('[data-voice-review]').length`), 1)
       assert.ok(!await page.eval(`[...document.querySelectorAll('dialog, [role=dialog], [aria-modal=true]')]
         .some(el => el.checkVisibility({ visibilityProperty: true }))`), 'Native term review must not open a dialog')
-      assert.ok(await page.eval(`${q(passage)}.checkVisibility()`))
-      assert.equal(await page.eval(`document.querySelectorAll('${passage}').length`), 1)
+      assert.ok(await page.eval(`Boolean(${q(undoBtn)} || ${q(redoBtn)}) && Boolean(${q(doneBtn)})`))
     }
     const openReview = async (via: 'pointer' | 'keyboard' = 'pointer') => {
-      assert.ok(await page.eval(`${q(trigger)}.matches('[aria-expanded=false]:not([aria-haspopup])')`))
       await page.eval(`void (window.reviewEditor = ${q(editor)})`)
       if (via === 'keyboard') {
         await page.eval(`${q(trigger)}.focus()`)
@@ -333,23 +326,16 @@ await runDisposableWebProfile({
       } else await clickControl(page, q(trigger), 'review terms')
       await inline()
     }
-    const restored = async (focus = editor) => {
-      await page.waitFor(`!document.querySelector('.dg-review, [data-term-review]') && ${q(editor)}?.checkVisibility()`)
-      await wait(`${focus}:focus`)
+    const restored = async () => {
+      await page.waitFor(`!document.querySelector('[data-voice-review]') && ${q(editor)}?.checkVisibility()`)
       assert.ok(await page.eval(`${q(editor)} === window.reviewEditor`), 'The original editor must stay mounted')
-      assert.ok(!await page.eval(`${q(editor)}.hasAttribute('data-term-original')`))
-      assert.ok(await page.eval(`!${q(trigger)} || ${q(trigger)}.matches('[aria-expanded=false]')`))
     }
     const fitsReview = async () => {
-      for (const selector of ['html', card, review, preview, passage, `${preview} .tm-terms-bar`]) await fits(selector)
+      for (const selector of ['html', card, review]) await fits(selector)
     }
-    const selected = async (...starts: number[]) => {
-      assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('${term}[aria-pressed=true]'),
-        button => Number(button.dataset.termStart))`), starts)
-      const label = english ? 'Apply' : '应用'
-      const apply = byText(label, `${review} button`)
-      assert.equal(await page.eval(`(${apply})?.textContent.trim()`), `${label} · ${starts.length}`)
-    }
+    const states = () => page.eval(`Array.from(document.querySelectorAll('${editSpan}'), el => el.getAttribute('aria-pressed'))`)
+    const appliedText = '检查 GitHub 上的项目，再看 GitHub 和 TypeScript 的 API。单元侧试'
+    const allAppliedText = '检查 GitHub 上的项目，再看 GitHub 和 TypeScript 的 API。单元测试'
     if (english || dark) {
       await narrow()
       await wait(trigger)
@@ -358,12 +344,14 @@ await runDisposableWebProfile({
     }
     if (english) {
       await openReview()
-      await selected(first, second, typescript, acronym)
+      assert.equal(await draft(), appliedText)
+      assert.deepEqual(await states(), ['true', 'true', 'true', 'true', 'false'])
       await fitsReview()
       await shot('review-en')
       await page.key('Escape')
       await restored()
-      assert.equal(await draft(), text)
+      assert.equal(await draft(), appliedText)
+      await page.waitFor(`Boolean(${q(compareBtn)})`)
       await page.session.send('Emulation.setDeviceMetricsOverride', { ...viewport, mobile: false })
       await checkSharing()
       await clickControl(page, byText('Overview', `${detail} [role="tab"]`), 'Overview tab')
@@ -372,102 +360,47 @@ await runDisposableWebProfile({
     }
     await sleep(300)
     await shot('composer')
-    if (!dark) {
-      const point = await page.eval(`(()=>{const r=[...[...CSS.highlights.values()].at(-1)][0].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
-      await page.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
-      await wait('.dg-hover')
-      await shot('hover')
-      await click(byText('忽略此次', '.dg-hover button'))
-      await count(4)
-    }
     await openReview()
-    const defaults = [
-      [first, 'github → GitHub', 'true'], [second, 'github → GitHub', 'true'],
-      [typescript, 'typescript → TypeScript', 'true'], [acronym, 'A P I → API', 'true'],
-      [alias, '单元侧试 → 单元测试', 'false'],
-    ]
-    assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('${term}'), button => [
-      Number(button.dataset.termStart), button.getAttribute('aria-label'), button.getAttribute('aria-pressed'),
-    ])`), dark ? defaults : defaults.slice(1))
-    assert.equal(await page.eval(`[...document.querySelectorAll('${review} button')]
-      .filter(button => button.textContent.trim() === '忽略此次').length`), 1)
-    assert.equal(await page.eval(`document.querySelectorAll('${review} :is(input[type=checkbox], [role=checkbox])').length`), 0)
-    assert.equal(await page.eval(`${q(card)}.innerText.split('上的项目，再看').length - 1`), 1, 'Show only one copy of the draft')
+    assert.equal(await draft(), appliedText)
+    assert.deepEqual(await states(), ['true', 'true', 'true', 'true', 'false'])
     if (dark) await fitsReview()
     await shot('review')
     if (!dark) {
-      await click(bySel(at(alias)))
-      await selected(second, typescript, acronym, alias)
-      await act('关闭', review)
-      await restored()
-      assert.equal(await draft(), text)
-      await openReview()
-      await selected(second, typescript, acronym)
-      await click(bySel(trigger))
-      await restored()
-      await openReview()
-    }
-    if (dark) await click(bySel(at(first)))
-    await click(bySel(at(alias)))
-    await selected(second, typescript, acronym, alias)
-    assert.equal(await draft(), text)
-    for (const [key, start] of [
-      ['ArrowLeft', acronym], ['ArrowDown', alias], ['ArrowUp', acronym], ['ArrowRight', alias],
-    ] as const) {
-      await page.key(key)
-      await focused(start)
-    }
-    await selected(second, typescript, acronym, alias)
-    await page.key('Enter')
-    await selected(second, typescript, acronym)
-    assert.equal(await draft(), text)
-    await act('应用 · 3', review)
-    await count(dark ? 2 : 1)
-    await restored()
-    assert.equal(await draft(), '检查 github 上的项目，再看 GitHub 和 TypeScript 的 API。单元侧试')
-    await page.session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, commands: ['undo'] })
-    await count(dark ? 5 : 4)
-    assert.equal(await draft(), text)
-    if (!dark) {
-      await openReview('keyboard')
-      await focused(second)
-      await page.key('Escape')
-      await restored(trigger)
-      await openReview('keyboard')
-      await focused(second)
-      await act('全选', review)
-      await selected(second, typescript, acronym, alias)
-      await act('取消全选', review)
-      await selected()
-      await act('全选', review)
-      await selected(second, typescript, acronym, alias)
-      await click(bySel(`${preview} [data-term-nav=next]`))
-      await focused(typescript)
-      await selected(second, typescript, acronym, alias)
-      await page.key('ArrowDown')
-      await focused(acronym)
+      // Hovering an edit reveals its alternate wording and glossary source in a tooltip.
+      const point = await page.eval(`(()=>{const r=document.querySelector('${editSpan}').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+      await page.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+      await wait('[role="tooltip"]')
+      const tip = await page.eval(`document.querySelector('[role="tooltip"]')?.innerText ?? ''`)
+      assert.ok(tip.includes('github') && tip.includes('基础词库'), `unexpected tooltip: ${tip}`)
+      // Adopt the optional alias and revert the first GitHub occurrence.
+      await click(bySel(`Array.from(document.querySelectorAll('${editSpan}'))[4]`))
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText)}`)
+      await click(bySel(`document.querySelector('${editSpan}')`))
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText.replace('GitHub', 'github'))}`)
+      // Keyboard toggle via Tab + Enter / Space must not submit the message.
+      await page.eval(`document.querySelector('${editSpan}').focus()`)
+      await page.key('Enter')
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText)}`)
       for (const type of ['keyDown', 'keyUp']) {
         await page.session.send('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 })
       }
-      await click(bySel(`${preview} [data-term-nav=prev]`))
-      await focused(typescript)
-      await selected(second, typescript, alias)
-      await act('忽略此次', review)
-      await count(3)
-      await focused(acronym)
-      await selected(second, alias)
-      assert.equal(await draft(), text)
-      // Accept just the current, unselected acronym and keep the shifted alias selected.
-      await act('采用', review)
-      const accepted = text.replace('A P I', 'API')
-      const shiftedAlias = accepted.indexOf('单元侧试')
-      await count(2)
-      await wait(at(shiftedAlias))
-      await inline()
-      assert.equal(await draft(), accepted)
-      await selected(second, shiftedAlias)
-      await page.key('Escape')
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText.replace('GitHub', 'github'))}`)
+      await page.key('Enter')
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText)}`)
+      // Undo reverts all edits back to the original draft; redo restores them.
+      await click(bySel(undoBtn))
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(text)}`)
+      await click(bySel(redoBtn))
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText)}`)
+      await click(bySel(doneBtn))
       await restored()
+      assert.equal(await draft(), allAppliedText)
+      await page.waitFor(`Boolean(${q(compareBtn)})`)
+      // Native Cmd+Z undoes cleanly.
+      await click(bySel(editor))
+      await page.session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, commands: ['undo'] })
+      await page.waitFor(`document.querySelector('${editor}').textContent !== ${JSON.stringify(allAppliedText)}`, 3000)
+      // Reference chips survive in-place glossary application.
       await page.eval(`(()=>{const el=document.querySelector('${editor}');el.focus();window.getSelection().selectAllChildren(el)})()`)
       await sleep(180)
       await page.session.send('Input.insertText', { text: 'github @github' })
@@ -481,21 +414,26 @@ await runDisposableWebProfile({
       const chip = `${editor} [data-composer-chip]`
       const reference = await page.eval(`${q(chip)}.textContent`)
       await openReview()
-      await shows('…', passage)
-      await act('应用 · 2', review)
-      await restored()
       await page.waitFor(`document.querySelector('${editor}').textContent.endsWith('TypeScript')`, 3000)
       assert.ok((await draft()).startsWith('GitHub'))
       assert.equal(await page.eval(`${q(chip)}.textContent`), reference)
+      await page.key('Escape')
+      await restored()
+      // Multi-paragraph paste keeps paragraphs and emoji intact.
       await page.eval(`(()=>{const el=document.querySelector('${editor}');el.focus();window.getSelection().selectAllChildren(el)})()`)
       await sleep(150)
       await page.eval(`(()=>{const data=new DataTransfer();data.setData('text/plain','🙂 github\\n\\ntypescript');document.querySelector('${editor}').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))})()`)
       await count(2)
       await openReview()
-      await act('应用 · 2', review)
-      await restored()
       await page.waitFor(`document.querySelector('${editor}').innerText.includes('TypeScript')`, 3000)
       assert.match(await page.eval(`document.querySelector('${editor}').innerText`), /🙂 GitHub\n\n+TypeScript/)
+      await click(bySel(doneBtn))
+      await restored()
+    } else {
+      await click(bySel(undoBtn))
+      await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(text)}`)
+      await page.key('Escape')
+      await restored()
     }
     if (dark) await click(byLabel('打开侧边栏'))
     await checkSharing()
@@ -517,7 +455,7 @@ await runDisposableWebProfile({
       await page.session.send('Input.insertText', { text: ' github ' })
       await sleep(500)
       assert.ok((await draft()).includes(' github '))
-      assert.equal(await page.eval(`!!document.querySelector('.dg-trigger') || [...CSS.highlights.keys()].some(k=>k.startsWith('draft-glossary-'))`), false)
+      assert.equal(await page.eval(`Boolean(document.querySelector('[data-voice-action="glossary"]')) || [...CSS.highlights.keys()].some(k=>k.startsWith('draft-glossary-'))`), false)
     }
   } catch (error) {
     failed = true

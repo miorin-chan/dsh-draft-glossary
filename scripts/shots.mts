@@ -1,7 +1,7 @@
-import { bySel, byText, click, pointerAway, typeDraft, type Pilot } from '@miorin/dsh-plugin-shots'
+import { bySel, click, pointerAway, typeDraft, type Pilot } from '@miorin/dsh-plugin-shots'
 
-const review = '.dg-review[data-term-review][role=group]'
-const card = bySel(`[data-composer-card]:has(${review} + [data-composer-input])`)
+const review = '[data-voice-review]'
+const card = bySel(`[data-composer-card]:has(${review})`)
 
 export default {
   locales: ['zh', 'en'],
@@ -10,32 +10,27 @@ export default {
     id: 'main',
     async capture(page, { pick }) {
       const draft = pick('检查 github 上的 typescript 项目', 'Check the typescript project on github')
-      const label = pick('术语校对 · 2', 'Review terms · 2')
+      const triggerSel = '[data-composer-card] [data-voice-action="glossary"]'
       if (!await page.eval(`Boolean(${card})`)) {
         await typeDraft(page, draft)
-        await click(page, bySel('[data-composer-card] .dg-trigger'), label)
+        await click(page, bySel(triggerSel), pick('术语校对 · 2', 'Review terms · 2'))
       }
       await pointerAway(page)
       const witness = await page.waitFor(`(() => {
         const card = ${card}
-        const group = card?.querySelector('${review}')
-        const trigger = card?.querySelector('.dg-trigger[aria-expanded=true]')
-        const body = group?.querySelector('.tm-terms .tm-terms-text')
-        const apply = ${byText(pick('应用 · 2', 'Apply · 2'), `${review} button`)}
-        if (!trigger?.checkVisibility() || !body?.checkVisibility() || !apply || !group.contains(apply)) return false
-        const label = group.getAttribute('aria-label')
-        if (label !== ${JSON.stringify(label)} || getComputedStyle(group.nextElementSibling).display !== 'none') return false
-        const passage = body.cloneNode(true)
-        const terms = Array.from(passage.querySelectorAll('button[data-term-start]'), button => {
-          const pair = Array.from(button.querySelectorAll('bdi'), part => part.textContent)
-          button.replaceWith(pair[0])
-          return { label: button.getAttribute('aria-label'), pressed: button.getAttribute('aria-pressed'), pair }
-        })
-        const labels = ['github → GitHub', 'typescript → TypeScript']
-        const ready = labels.every(label => terms.some(term =>
-          term.label === label && term.pressed === 'true' && term.pair.join(' → ') === label))
-        if (!ready || terms.length !== labels.length || passage.textContent !== ${JSON.stringify(draft)}) return false
-        return { label, draft: passage.textContent, terms, apply: apply.innerText.trim() }
+        const layer = card?.querySelector('${review}')
+        const done = card?.querySelector('[data-voice-action="done"]')
+        const undo = card?.querySelector('[data-voice-action="undo"]')
+        const edits = layer ? Array.from(layer.querySelectorAll('[data-voice-edit]')) : []
+        if (!layer?.checkVisibility() || !done?.checkVisibility() || !undo?.checkVisibility() || edits.length !== 2) return false
+        const expected = ['github → GitHub', 'typescript → TypeScript']
+        const ready = expected.every(pair => edits.some(el =>
+          el.getAttribute('aria-pressed') === 'true' && el.getAttribute('aria-label')?.includes(pair.split(' → ')[1])))
+        if (!ready) return false
+        return {
+          edits: edits.map(el => el.getAttribute('aria-label')),
+          text: card.querySelector('[data-composer-input]')?.textContent,
+        }
       })()`)
       return { finder: card, padding: 16, isolate: true, witness }
     },

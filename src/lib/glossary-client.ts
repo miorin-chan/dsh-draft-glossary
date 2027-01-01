@@ -1,5 +1,4 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type * as ReactModule from 'react'
 import { fetchBridge } from '@miorin/dsh-http-bridge/client'
 import { termKey, type EffectiveRule } from '@miorin/text-morphisms/glossary'
 import { compileDraftIndex, type DraftIndex } from './acronyms.js'
@@ -156,52 +155,19 @@ export function sessionWorkspace(catalog: WorkspaceCatalog | null | undefined, s
   return catalog?.items?.find(item => item.sessionIds?.some(id => id === sessionId))?.workspaceId ?? null
 }
 
-// Sessions use host membership. A standalone editor explicitly chooses a
-// registered workspace or global scope without a session.
-export function useGlossary(
-  React: Pick<typeof ReactModule, 'useEffect' | 'useState'>,
-  sessionId: string | undefined,
-  workspaceId: string | null,
-): GlossaryScope | undefined {
-  const [current, set] = React.useState<GlossaryScope>()
-  React.useEffect(() => {
-    if (sessionId === undefined) return
-    let request: AbortController | undefined
-    let channel: BroadcastChannel | undefined
-    const refresh = async () => {
-      request?.abort()
-      const controller = request = new AbortController()
-      try {
-        const result = await glossaryRequest({
-          action: 'resolve',
-          sessionId,
-          workspaceId: sessionId ? workspaceId ?? undefined : workspaceId,
-        }, controller.signal)
-        if (controller.signal.aborted) return
-        if ((!sessionId || workspaceId) && result.workspaceId !== workspaceId) { set(undefined); return }
-        const { version, rules, baseEnabled } = result
-        set(prev => prev?.version === version && prev.sessionId === sessionId
-          && prev.projection === workspaceId && prev.workspaceId === result.workspaceId ? prev
-          : { sessionId, workspaceId: result.workspaceId, projection: workspaceId, version, index: compileDraftIndex(rules, baseEnabled) })
-      } catch {
-        if (!controller.signal.aborted) set(undefined)
-      }
-    }
-    listeners.add(refresh)
-    window.addEventListener('focus', refresh)
-    try {
-      channel = new BroadcastChannel(channelName)
-      channel.onmessage = refresh
-    } catch { /* optional */ }
-    void refresh()
-    return () => {
-      listeners.delete(refresh)
-      window.removeEventListener('focus', refresh)
-      channel?.close()
-      request?.abort()
-    }
-  }, [sessionId, workspaceId])
-  return current?.sessionId === sessionId && current?.projection === workspaceId ? current : undefined
+export function subscribeGlossary(listener: () => void): () => void {
+  listeners.add(listener)
+  let channel: BroadcastChannel | undefined
+  if (typeof window !== 'undefined') window.addEventListener('focus', listener)
+  try {
+    channel = new BroadcastChannel(channelName)
+    channel.onmessage = () => listener()
+  } catch { /* optional */ }
+  return () => {
+    listeners.delete(listener)
+    if (typeof window !== 'undefined') window.removeEventListener('focus', listener)
+    channel?.close()
+  }
 }
 
 export async function verifyGlossary(

@@ -1,88 +1,41 @@
 # 接入与数据
 
-## 原生输入框
+## 原生输入框与共享服务
 
-包名 `@miorin/dsh-draft-glossary`，组件 ID `dsh-draft-glossary`。
-Web 客户端注入 `locale`、`slots`、`configForms`，使用 `conversation.input.right` 与 `plugins.bundle.config`，
-不占用语音入口。
-ACP 会话使用原生输入框，也从这里进入校对。键入、粘贴和听写都由宿主写入草稿。
-插件订阅 `useInput`，在普通编辑状态下检查可编辑文字，输入法组字期间暂停。
+包名 `@miorin/dsh-draft-glossary`，组件 ID `dsh-draft-glossary`。Web 客户端注入 `locale`、`slots`、`configForms`，
+提供 `miorinDraftGlossary` 服务（实现 `@miorin/dsh-voice-dictation` 的 `VoiceGlossaryService` 接口），
+供 `dsh-dictation-refine`、`dsh-sideby-note` 等接入 `connectVoice` 的编辑器直接消费。
 Host 的 `POST /api/draft-glossary` 按会话解析词库（见[作用域与只读查询](#作用域与只读查询)），
 客户端编译词条并在本地匹配。
 草稿不进入请求。
 
-当前 DSH 用两套 UTF-16 坐标表示引用。`draft` 展开成剪贴板文字，`insertText` 把每个芯片计为一个位置。
-插件只读当前输入栏的 `[data-composer-input]` 节点，按段核对展开文字，将引用和引文排除在匹配与替换之外。
-编辑时通过 DOM Range 与 CSS Custom Highlight 标记原文，不向可编辑内容插入节点，也不改写选区。
-浏览器缺少高亮或悬停能力时仍可点计数按钮。无法核对投影、出现未知装饰节点或处于命令状态时跳过校对。
-宿主升级时应复核输入框标记、引用投影和插入坐标。
+同时，当 `dsh-dictation-refine` 未激活（不存在 `miorinNativeRefinement` 服务）时，
+本插件通过共享的 `createRefinementControls` 在 `conversation.input.activity` 提供回退挂载：
+存在原生 `voice-input` 时以 `priority: -1` 包裹于听写键左侧，不存在时以 `priority: 10` 独立挂载。
+`dsh-dictation-refine` 激活后本插件自动退让，由前者将口述润色、选区润色与主动术语校对汇合进同一份改写账本。
 
-采用前重新检查会话归属、词库版本、草稿修订号和当前文字。
-同一行普通文字合并为一次 `insertText`，跨行和跨芯片时从右向左分段插入，保留原生撤销记录。
-多段编辑没有单一事务，某段被宿主拒绝时停止后续操作，已经写入的段落可用编辑器撤销。
-忽略记录仅在当前输入栏内存中保留，按未变的前后缀追踪同一处写法。
-清空草稿或卸载输入栏会清除记录。
+所有原生输入框统一复用 `@miorin/dsh-voice-dictation` 导出的 `projectComposerDraft` 与 `planPlainEdits`：
+`@` 引用芯片和引用块以 `U+FFFC` 占一位并附带标签，只读文本引用保留真实字符并通过 `protectedRanges` 避让匹配。
+写回时按最小纯文本子区间从右向左调用 `insertText`，跳过芯片、引用块和换行。
+不再使用 DOM Range `::highlight`、悬浮卡片或独立的 `dsh-draft-glossary.review` 组件工厂。
 
 ## 原位校对
 
-原生会话、ACP 和纯文本工厂共用 `InPlaceReview`。
-点计数按钮时，组件通过宿主的 React portal 在当前编辑器前紧邻的位置渲染 `[data-term-review]`，
-暂时收起原节点，保留草稿和编辑器状态。
-校对按钮和原文都在当前输入框内。切换写法只改预览，点「采用」或「应用」才写回。
-按 Esc、关闭或再次点入口会收起对照。鼠标打开后焦点回到编辑器，键盘打开后回到仍存在的入口。
-同一输入框一次只展示一份对照。原生输入框的润色处理中或已展开听写对照时，收起术语入口。
-校对期间暂停同一输入框的润色和对照入口。
+原生会话、ACP、边记部与桌面输入浮窗共用 `@miorin/dsh-voice-dictation/refinement-react` 的原位对照层。
+点击 `A✓` 时立即应用 `preselect: true` 项，将 `preselect: false` 别名保留为虚线下划线原词（纯别名场景零写入），
+在原编辑器上覆盖 `[data-voice-review]`，保留原节点与键盘焦点。
+点击标记词切换单处写法，悬停或聚焦气泡显示另一写法和来源。
+`Esc`、`✓`、点击非改动文字、继续输入或直接发送均收起对照层并保留眼前草稿。
+工具栏 `↩ / ↪` 整段切换；未采用的别名在重新编辑该处前不再重复提示。
+所有已采用改动与润色改动合并进同一份「对照原文」集合。
 词库设置和共享授权仍沿用各自的确认流程。
-
-## 自建纯文本输入框
-
-边记部等自建编辑器通过 DSH 公开的组件工厂渲染同一套计数、预览和操作按钮。
-在编辑器工具栏中调用以下接口，插件未安装或已停用时，宿主渲染空的回退内容。
-普通 `textarea` 的文字没有可标记的 DOM Range，原位底纹和悬停只在原生输入框提供。
-
-```ts
-declare module '@deepseek-ai/dsh-client-ui-slots/client' {
-  interface SlotFactoryMap {
-    'dsh-draft-glossary.review': {
-      scope: 'root'
-      locale: 'dsh-draft-glossary'
-      props: {
-        contextId: string
-        workspaceId: string | null
-        text: string
-        editor(): HTMLElement | null
-        onReviewChange?(open: boolean): void
-        read(): string | undefined
-        replace(expected: string, next: string): boolean
-      }
-    }
-  }
-}
-
-renderFactorySlot('dsh-draft-glossary.review', {
-  contextId, workspaceId, text, read, replace,
-  editor: () => inputRef.current,
-  onReviewChange: setReviewingTerms,
-}, { fallback: null })
-```
-
-`editor()` 必须返回当前编辑节点，节点未挂载或上下文失效时返回 `null`。
-接入方升级时需同步提供此方法。校对期间保留原节点，避免把预览按钮放进可编辑内容。
-可用 `onReviewChange` 在展开和收起时暂停或恢复表单提交、录音及测高。
-带键盘快捷键的表单应把校对区内的 Enter 和 Esc 留给校对控件处理。
-
-`contextId` 标识当前草稿。切换上下文或工作区时重新挂载，清空旧选择和忽略记录。
-`workspaceId` 填写草稿所属工作区的 ID，全局填写 `null`，归属尚未确定时暂缓挂载。
-Host 验证工作区是否存在。`text` 仅在本地用于匹配，应用前会复核词库版本和 `read()` 返回的实时文字。
-编辑器离开原上下文、组字中或只读时，`read()` 返回 `undefined`。
-`replace` 同步核对编辑器身份、实时文字与长度限制，再一次性提交整段替换，拒绝写入时返回 `false`。
-选区、撤销和持久化由编辑器负责。
 
 ## 桌面输入浮窗
 
 浮窗通过桌面输入 Host 调用 `POST /api/draft-glossary`，
 用 `sessionId: ''` 和 `workspaceId: null` 执行 `resolve` 读取全局规则，执行 `check` 复核版本。
-桌面输入 Host 将版本转换为不含路径的标识，面板在本地匹配，采用前复核版本和草稿。
+桌面输入 Host 将版本转换为不含路径的标识，面板在本地匹配并通过 `runtime.attachGlossary` 接入同一套原位对照层；
+未安装本插件时自动回退内置公共缩写库。
 普通校对不传草稿或选区，也不需要桌面听写授权。
 
 ## 本地校对步骤
