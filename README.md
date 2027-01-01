@@ -10,20 +10,33 @@ You choose which draft suggestions to apply.
 Check drafts in the native DeepSeek Harness composer, ACP, Sideby Note and the **Desktop input** floating editor.
 No microphone, speech plugin, or model is required.
 
+This source checkout uses the unreleased `@miorin/text-morphisms` component.
+Build it first with `pnpm --dir ../../packages/text-morphisms install --frozen-lockfile`.
+The packaged plugin includes the component.
+
 Run `pnpm install` in the source checkout to build, then add this directory
 from **Plugins** > **Add plugin** (or via `install_bundle`).
 The plugin appears as **Draft glossary**.
 
 ## Reviewing a draft
 
-Type `check the project on github` and click the suggestion counter to inspect `github → GitHub` and its source.
-In the native composer you can also hover over the highlighted term.
-Each occurrence lets you **Accept** or **Ignore once**, or open the modal to batch-apply selected items.
-Capitalization fixes and standard acronym merges (such as `A P I → API`) are preselected.
-Closing the dialog keeps unapplied text unchanged.
+Type `check the project on github` and click **Review terms** to see the suggestion and its source.
+In the preview, click the highlighted term in the sentence to switch between `github` and `GitHub`.
+By default, the preview fixes capitalization, joins standard acronyms (such as `A P I → API`)
+and leaves aliases as written.
 
-In **Desktop input**, click the **Term suggestions** count to review terms from several projects in the same draft.
-Use **Ignore once** for one occurrence or **Apply selected** to accept the changes you checked.
+If there are several suggestions, use the arrow keys or the previous and next buttons to move between them.
+Moving the focus keeps your choices intact. Press Enter or Space to switch spellings.
+Esc closes the preview without applying pending changes.
+
+Click **Apply** to update the draft with your choices.
+**Select all** includes every suggestion. **Clear selection** keeps all original spellings.
+**Accept** applies just the current suggestion.
+**Ignore once** skips this occurrence and moves to the next.
+In the native composer, you can also hover over a highlighted term to accept or ignore it directly.
+
+In **Desktop input**, click **Term suggestions** to review terms from several projects in the same draft.
+Use **Ignore once** to skip the current occurrence or **Apply selected** to update the draft.
 The floating editor uses the base glossary when enabled and the global sources in this profile.
 You can switch apps without choosing a workspace.
 

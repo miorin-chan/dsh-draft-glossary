@@ -5,7 +5,8 @@
 包名 `@miorin/dsh-draft-glossary`，组件 ID `dsh-draft-glossary`。
 Web 客户端注入 `locale`、`slots`、`configForms`，使用 `conversation.input.right` 与 `plugins.bundle.config`，
 不占用语音入口。
-键入、粘贴和听写都由宿主写入草稿。插件订阅 `useInput`，在普通编辑状态下检查可编辑文字，输入法组字期间暂停。
+ACP 会话使用原生输入框，也从这里进入校对。键入、粘贴和听写都由宿主写入草稿。
+插件订阅 `useInput`，在普通编辑状态下检查可编辑文字，输入法组字期间暂停。
 Host 的 `POST /api/draft-glossary` 按会话解析词库（见[作用域与只读查询](#作用域与只读查询)），
 客户端编译词条并在本地匹配。
 草稿不进入请求。
@@ -24,7 +25,7 @@ Host 的 `POST /api/draft-glossary` 按会话解析词库（见[作用域与只�
 
 ## 自建纯文本输入框
 
-ACP 和边记部可通过 DSH 公开的组件工厂渲染同一套计数、预览和操作按钮。
+边记部等自建编辑器通过 DSH 公开的组件工厂渲染同一套计数、预览和操作按钮。
 在编辑器工具栏中调用以下接口，插件未安装或已停用时，宿主渲染空的回退内容。
 普通 `textarea` 的文字没有可标记的 DOM Range，原位底纹和悬停只在原生输入框提供。
 
@@ -69,7 +70,8 @@ Host 提供生效规则、版本与 `baseEnabled`。客户端按版本编译一�
 `scan(text)` 在同一次最长匹配中产生候选和占用区间。
 `glossarySuggestionsMorphism` 将候选转为补丁，`spacedAcronymsMorphism` 从同一片段提取完整缩写，
 跳过与占用区间相交的补丁。
-草稿按起点汇总两步结果，两步均读取原文，`preselect` 只决定预览初始勾选。
+草稿按起点汇总两步结果，两步均读取原文。`preselect` 只决定行内预览中每一处的初始写法。
+移动焦点不改变选择，切换写法只更新预览，点「采用」或「应用」才写回草稿。
 
 ## 作用域与只读查询
 
