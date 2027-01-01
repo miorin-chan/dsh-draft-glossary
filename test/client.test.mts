@@ -206,12 +206,22 @@ function setupDomEnv(rules: { from: string, to: string, source: 'global' | 'work
   function makeTextReview(contextId: string, text: string) {
     const factory = ctx.slots.factory('dsh-draft-glossary.review')!.component
     const replacements: [string, string][] = []
-    const mounted = roots.mount(factory({
-      contextId, workspaceId: null, text, read: () => text, t: (k: string) => k,
+    const events: boolean[] = []
+    const field = dom.document.createElement('textarea')
+    field.value = text
+    const form = dom.document.createElement('form')
+    form.append(field)
+    dom.document.body.append(form)
+    const renderReview = () => factory({
+      contextId, workspaceId: null, text, read: () => field.value, t: (k: string) => k,
+      editor: () => field, onReviewChange: (open: boolean) => events.push(open),
       replace(expected: string, next: string) { replacements.push([expected, next]); return true },
-    }))
+    })
+    const mounted = roots.mount(renderReview())
     return {
-      replacements,
+      replacements, field, events,
+      rerender: () => mounted.rerender(renderReview()),
+      trigger: () => mounted.container.querySelector<HTMLButtonElement>('.dg-trigger')!,
       tags: () => tagsOf(mounted.container),
       unmount: () => { mounted.unmount() },
     }
@@ -323,7 +333,7 @@ test('mounts one static head stylesheet reused across session remounts with an i
   const styleNode = env.head.children[0]!
   assert.equal(styleNode.dataset.plugin, 'dsh-draft-glossary')
   assert.match(styleNode.textContent ?? '', /\.dg-trigger\{/u)
-  assert.match(styleNode.textContent ?? '', /\.dg-review\[role=dialog\]\{/u)
+  assert.match(styleNode.textContent ?? '', /\.dg-review\{/u)
   assert.equal(env.head.appends, 1)
   assert.equal(styleNode.writes, 1)
 
@@ -363,6 +373,9 @@ test('the plain-text slot previews masked references and submits only the chosen
   await env.flush()
   const terms = document.querySelector('.dg-review .tm-terms-text')
   assert.ok(terms, 'the plain-text editor must use the shared inline preview')
+  assert.ok(view.field.parentElement?.contains(terms))
+  assert.ok(!document.querySelector('[role=dialog]'))
+  assert.deepEqual(view.events, [true])
   assert.equal(terms.textContent, '🙂 github→GitHub … 米奥林→Miorin\ngithub→GitHub')
   const options = terms.querySelectorAll<HTMLButtonElement>('button[data-term-start]')
   click(options[0]!)
@@ -371,6 +384,43 @@ test('the plain-text slot previews masked references and submits only the chosen
   click([...document.querySelectorAll<HTMLButtonElement>('.dg-review button')].find(b => b.textContent === 'apply · 2')!)
   await env.flush()
   assert.deepEqual(view.replacements, [[draft, '🙂 github \ufffc\ufffc Miorin\nGitHub']])
+  assert.deepEqual(view.events, [true, false])
+  assert.ok(!document.querySelector('[data-term-review]'))
+})
+
+test('review stays at its own input and closes without changing its neighbours or writing stale terms', async t => {
+  const env = setupDomEnv([{ from: 'github', to: 'GitHub', source: 'base' }])
+  t.after(env.restore)
+  const note = env.makeTextReview('note-2', 'github')
+  const other = env.makeTextReview('note-3', 'github')
+  await env.flush()
+  const open = () => env.act(() => { note.trigger().click() })
+  open()
+  const here = () => note.field.parentElement?.querySelector<HTMLElement>('[data-term-review]')
+  assert.ok(here())
+  const term = here()!.querySelector<HTMLButtonElement>('[data-term-start]')!
+  term.focus()
+  note.rerender()
+  assert.deepEqual(note.events, [true])
+  assert.ok(document.activeElement === term)
+  assert.ok(!other.field.parentElement?.querySelector('[data-term-review]'))
+  assert.deepEqual(other.events, [])
+  const key = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  env.act(() => { here()!.dispatchEvent(key) })
+  assert.ok(key.defaultPrevented)
+  assert.ok(!here())
+  assert.ok(document.activeElement === note.trigger())
+  assert.equal(note.field.value, 'github')
+  open()
+  const apply = [...here()!.querySelectorAll('button')].find(b => b.textContent === 'apply · 1')!
+  env.act(() => { apply.click(); note.field.value = 'new' })
+  await env.flush()
+  assert.deepEqual(note.replacements, [])
+  note.unmount()
+  assert.deepEqual(note.events, [true, false, true, false])
+  assert.ok(!here())
+  assert.equal(other.field.value, 'github')
+  assert.deepEqual(other.events, [])
 })
 
 test('isolates per-editor highlights and ::highlight rules across Composer and TextReview without leaking rules', async t => {

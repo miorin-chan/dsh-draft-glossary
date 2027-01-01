@@ -10,6 +10,7 @@ import type { Sharing } from '../src/lib/sharing.js'
 const plugin = '@miorin/dsh-draft-glossary'
 const detail = packageDetail(plugin)
 const panel = `${detail} .draft-glossary-panel`
+const viewport = { width: 1200, height: 860, deviceScaleFactor: 1 }
 const dark = process.argv.includes('--dark')
 const english = process.argv.includes('--english')
 const legacy = process.argv.includes('--legacy')
@@ -58,7 +59,7 @@ await runDisposableWebProfile({
   workspaceName: 'Project',
   theme: dark ? 'dark' : 'light',
   locale: english ? 'en' : 'zh',
-  viewport: { width: 1200, height: 860, deviceScaleFactor: 1 },
+  viewport,
   checkErrors: false,
   environment: legacy || desktop ? {
     async seed({ home, workspace }) {
@@ -250,9 +251,12 @@ await runDisposableWebProfile({
     const first = text.indexOf('github'), second = text.lastIndexOf('github')
     const typescript = text.indexOf('typescript'), acronym = text.indexOf('A P I'), alias = text.indexOf('单元侧试')
     await page.session.send('Input.insertText', { text })
-    await wait('.dg-trigger')
+    const card = '[data-composer-card]'
+    const trigger = `${card} .dg-trigger`
+    const title = (n: number) => `${english ? 'Review terms' : '术语校对'} · ${n}`
     const draft = () => page.eval(`document.querySelector('${editor}').textContent`)
-    const count = (n: number) => page.waitFor(`document.querySelector('.dg-trigger')?.getAttribute('aria-label')?.endsWith('· ${n}')`, 4000)
+    const count = (n: number) => page.waitFor(`${q(trigger)}?.getAttribute('aria-label') === ${JSON.stringify(title(n))}`, 4000)
+    await wait(trigger)
     await count(5)
     assert.equal(await draft(), text)
     assert.equal(await page.eval(`[...CSS.highlights.values()].at(-1).size`), 5)
@@ -298,23 +302,46 @@ await runDisposableWebProfile({
       await page.waitFor(`${JSON.stringify(preview)}.every(text => ${q(panel)}?.innerText.includes(text))`)
       await clickControl(page, byText(labels.closePreview, `${panel} button`), 'close source preview')
     }
-    const review = '.dg-review[role=dialog]'
+    const review = `${card} .dg-review[data-term-review][role=group]`
     const preview = `${review} .tm-terms`
     const passage = `${preview} .tm-terms-text`
     const term = `${passage} button[data-term-start]`
     const at = (start: number) => `${passage} button[data-term-start="${start}"]`
     const focused = (start: number) => wait(`${at(start)}[aria-current=true]:focus`)
-    const openReview = async (via: 'pointer' | 'keyboard' = 'pointer') => {
-      if (via === 'keyboard') {
-        await page.eval(`${q('.dg-trigger')}.focus()`)
-        await page.key('Enter')
-      } else await click(bySel('.dg-trigger'))
+    const inline = async () => {
       await wait(term)
       await page.waitFor(`${q(review)}?.getAnimations().every(a => a.playState !== 'running')`)
+      const n = Number(await page.eval(`document.querySelectorAll('${term}').length`))
+      assert.equal(await page.eval(`${q(review)}.getAttribute('aria-label')`), title(n))
+      assert.ok(!await page.eval(`${q(review)}.innerText.includes(${JSON.stringify(title(n))})`), 'No visible review title')
+      assert.ok(await page.eval(`${q(trigger)}.matches('[aria-expanded=true]:not([aria-haspopup])')`))
+      assert.ok(await page.eval(`${q(review)}.nextElementSibling === window.reviewEditor
+        && window.reviewEditor === ${q(editor)} && getComputedStyle(window.reviewEditor).display === 'none'`),
+        'Review must replace the original editor in place')
+      assert.equal(await page.eval(`document.querySelectorAll('.dg-review, [data-term-review]').length`), 1)
+      assert.ok(!await page.eval(`[...document.querySelectorAll('dialog, [role=dialog], [aria-modal=true]')]
+        .some(el => el.checkVisibility({ visibilityProperty: true }))`), 'Native term review must not open a dialog')
+      assert.ok(await page.eval(`${q(passage)}.checkVisibility()`))
+      assert.equal(await page.eval(`document.querySelectorAll('${passage}').length`), 1)
     }
-    const closeReview = async () => {
-      await page.key('Escape')
-      await page.waitFor(`!${q(review)}`)
+    const openReview = async (via: 'pointer' | 'keyboard' = 'pointer') => {
+      assert.ok(await page.eval(`${q(trigger)}.matches('[aria-expanded=false]:not([aria-haspopup])')`))
+      await page.eval(`void (window.reviewEditor = ${q(editor)})`)
+      if (via === 'keyboard') {
+        await page.eval(`${q(trigger)}.focus()`)
+        await page.key('Enter')
+      } else await clickControl(page, q(trigger), 'review terms')
+      await inline()
+    }
+    const restored = async (focus = editor) => {
+      await page.waitFor(`!document.querySelector('.dg-review, [data-term-review]') && ${q(editor)}?.checkVisibility()`)
+      await wait(`${focus}:focus`)
+      assert.ok(await page.eval(`${q(editor)} === window.reviewEditor`), 'The original editor must stay mounted')
+      assert.ok(!await page.eval(`${q(editor)}.hasAttribute('data-term-original')`))
+      assert.ok(await page.eval(`!${q(trigger)} || ${q(trigger)}.matches('[aria-expanded=false]')`))
+    }
+    const fitsReview = async () => {
+      for (const selector of ['html', card, review, preview, passage, `${preview} .tm-terms-bar`]) await fits(selector)
     }
     const selected = async (...starts: number[]) => {
       assert.deepEqual(await page.eval(`Array.from(document.querySelectorAll('${term}[aria-pressed=true]'),
@@ -323,19 +350,26 @@ await runDisposableWebProfile({
       const apply = byText(label, `${review} button`)
       assert.equal(await page.eval(`(${apply})?.textContent.trim()`), `${label} · ${starts.length}`)
     }
+    if (english || dark) {
+      await narrow()
+      await wait(trigger)
+      // The native sidebar briefly becomes a dialog while sliding out at the mobile breakpoint.
+      await page.waitFor(`!document.querySelector('[data-shortcut-modal=sidebar]')?.checkVisibility({ visibilityProperty: true })`)
+    }
     if (english) {
       await openReview()
-      await shows('Review terms', review)
       await selected(first, second, typescript, acronym)
+      await fitsReview()
       await shot('review-en')
-      await closeReview()
+      await page.key('Escape')
+      await restored()
       assert.equal(await draft(), text)
+      await page.session.send('Emulation.setDeviceMetricsOverride', { ...viewport, mobile: false })
       await checkSharing()
       await clickControl(page, byText('Overview', `${detail} [role="tab"]`), 'Overview tab')
       await page.waitFor(`document.body.innerText.includes('View user guide')`, 4000)
       return
     }
-    if (dark) await narrow()
     await sleep(300)
     await shot('composer')
     if (!dark) {
@@ -358,10 +392,21 @@ await runDisposableWebProfile({
     assert.equal(await page.eval(`[...document.querySelectorAll('${review} button')]
       .filter(button => button.textContent.trim() === '忽略此次').length`), 1)
     assert.equal(await page.eval(`document.querySelectorAll('${review} :is(input[type=checkbox], [role=checkbox])').length`), 0)
-    if (dark) {
-      for (const selector of ['html', review, preview, passage]) await fits(selector)
-    }
+    assert.equal(await page.eval(`${q(card)}.innerText.split('上的项目，再看').length - 1`), 1, 'Show only one copy of the draft')
+    if (dark) await fitsReview()
     await shot('review')
+    if (!dark) {
+      await click(bySel(at(alias)))
+      await selected(second, typescript, acronym, alias)
+      await act('关闭', review)
+      await restored()
+      assert.equal(await draft(), text)
+      await openReview()
+      await selected(second, typescript, acronym)
+      await click(bySel(trigger))
+      await restored()
+      await openReview()
+    }
     if (dark) await click(bySel(at(first)))
     await click(bySel(at(alias)))
     await selected(second, typescript, acronym, alias)
@@ -378,16 +423,16 @@ await runDisposableWebProfile({
     assert.equal(await draft(), text)
     await act('应用 · 3', review)
     await count(dark ? 2 : 1)
+    await restored()
     assert.equal(await draft(), '检查 github 上的项目，再看 GitHub 和 TypeScript 的 API。单元侧试')
-    await page.click(bySel(editor))
     await page.session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90, commands: ['undo'] })
     await count(dark ? 5 : 4)
     assert.equal(await draft(), text)
     if (!dark) {
       await openReview('keyboard')
       await focused(second)
-      await closeReview()
-      await wait('.dg-trigger:focus')
+      await page.key('Escape')
+      await restored(trigger)
       await openReview('keyboard')
       await focused(second)
       await act('全选', review)
@@ -418,9 +463,11 @@ await runDisposableWebProfile({
       const shiftedAlias = accepted.indexOf('单元侧试')
       await count(2)
       await wait(at(shiftedAlias))
+      await inline()
       assert.equal(await draft(), accepted)
       await selected(second, shiftedAlias)
-      await closeReview()
+      await page.key('Escape')
+      await restored()
       await page.eval(`(()=>{const el=document.querySelector('${editor}');el.focus();window.getSelection().selectAllChildren(el)})()`)
       await sleep(180)
       await page.session.send('Input.insertText', { text: 'github @github' })
@@ -431,17 +478,22 @@ await runDisposableWebProfile({
       await page.session.send('Input.insertText', { text: ' typescript' })
       await count(2)
       await shot('chip')
+      const chip = `${editor} [data-composer-chip]`
+      const reference = await page.eval(`${q(chip)}.textContent`)
       await openReview()
+      await shows('…', passage)
       await act('应用 · 2', review)
+      await restored()
       await page.waitFor(`document.querySelector('${editor}').textContent.endsWith('TypeScript')`, 3000)
       assert.ok((await draft()).startsWith('GitHub'))
-      await wait('[data-composer-chip]')
+      assert.equal(await page.eval(`${q(chip)}.textContent`), reference)
       await page.eval(`(()=>{const el=document.querySelector('${editor}');el.focus();window.getSelection().selectAllChildren(el)})()`)
       await sleep(150)
       await page.eval(`(()=>{const data=new DataTransfer();data.setData('text/plain','🙂 github\\n\\ntypescript');document.querySelector('${editor}').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))})()`)
       await count(2)
       await openReview()
       await act('应用 · 2', review)
+      await restored()
       await page.waitFor(`document.querySelector('${editor}').innerText.includes('TypeScript')`, 3000)
       assert.match(await page.eval(`document.querySelector('${editor}').innerText`), /🙂 GitHub\n\n+TypeScript/)
     }

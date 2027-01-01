@@ -96,6 +96,7 @@
     "@deepseek-ai/dsh-workspace": "0.4.1-alpha.1",
     "@deepseek-ai/schemastery": "3.21.1-alpha.1",
     "@miorin/cs-ai-acronyms": "0.1.0",
+    "@miorin/dsh-client-micro-ui": "0.1.1",
     "@miorin/dsh-http-bridge": "0.1.0",
     "@miorin/dsh-plugin-knobs-ui": "0.1.5",
     "@miorin/dsh-plugin-shots": "0.1.6",

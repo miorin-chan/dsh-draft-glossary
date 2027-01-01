@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, Modal, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Toast, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { InlineTermReview } from '@miorin/text-morphisms/react'
 import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { glossaryRequest, refreshGlossary, sessionWorkspace, useGlossary, verifyGlossary, type GlossaryScope } from '../lib/glossary-client.js'
@@ -8,6 +8,7 @@ import { applySelection, applyTextSelection, rebaseIgnored, suggestions, visible
 import { project, rangesFor, highlight } from './surface.js'
 import type { Label } from './labels.js'
 import { Hover } from './hover.js'
+import { InPlaceReview } from './in-place.js'
 
 type RegisterHighlight = (name: string) => (() => void) | undefined
 type Props = Pick<PropsRuntime<'conversation.input.right'>, 'inputActions' | 'sessionId' | 'useInput' | 'useWorkspaces'> & {
@@ -16,7 +17,7 @@ type Props = Pick<PropsRuntime<'conversation.input.right'>, 'inputActions' | 'se
 }
 type Source = TextEditor | { state: Parameters<typeof project>[1], inputActions: Props['inputActions'] }
 interface Scan {
-  editor?: HTMLElement
+  editor: HTMLElement
   draft: NonNullable<ReturnType<typeof project>>
   scope: GlossaryScope
   matches: TermMatch[]
@@ -71,8 +72,9 @@ function Proofreader({ source, scope, t, registerHighlight }: {
     if (!text) ignored.current = { text: '', items: [] }
     if (!scope || !text || !plain || composing) return
     const scanDraft = () => {
-      const editor = native ? anchor.current?.closest('[data-composer-card]')?.querySelector<HTMLElement>('[data-composer-input]') ?? undefined : undefined
-      const draft = native ? editor && project(editor, source.state) : { text, revision, leaves: [] }
+      const editor = native ? anchor.current?.closest('[data-composer-card]')?.querySelector<HTMLElement>('[data-composer-input]') : source.editor()
+      if (!editor) return
+      const draft = native ? project(editor, source.state) : { text, revision, leaves: [] }
       if (!draft) return
       const items = rebaseIgnored(ignored.current.text, draft.text, ignored.current.items)
       ignored.current = { text: draft.text, items }
@@ -125,12 +127,18 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
   const [selected, choose] = React.useState(() => scan.checked ?? new Set(matches.filter(m => m.preselect)))
   const [open, setOpen] = React.useState(!!scan.checked)
   const keyboardOpen = React.useRef(false)
+  const trigger = React.useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState(false)
   const running = React.useRef<AbortController>(undefined)
   const ranges = React.useMemo(() => rangesFor(draft.leaves, matches), [draft, matches])
-  React.useLayoutEffect(() => editor ? highlight(name, ranges) : undefined, [editor, name, ranges])
+  const native = 'state' in source
+  React.useLayoutEffect(() => native && !open ? highlight(name, ranges) : undefined, [native, open, editor, name, ranges])
   React.useLayoutEffect(() => () => running.current?.abort(), [])
+  const close = React.useCallback(() => {
+    running.current?.abort()
+    setOpen(false)
+  }, [])
 
   function toggle(item: TermMatch, value: boolean) {
     const next = new Set(selected)
@@ -146,10 +154,11 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
     try {
       await verifyGlossary(scope, request => glossaryRequest(request, controller.signal))
       if (controller.signal.aborted) return
-      if ('state' in source) {
-        if (!editor?.isConnected || source.inputActions.captureInsertion().draftRev !== draft.revision
+      if (!editor.isConnected) throw new Error('changed')
+      if (native) {
+        if (source.inputActions.captureInsertion().draftRev !== draft.revision
           || project(editor, source.state)?.text !== draft.text) throw new Error('changed')
-      } else if (source.read() !== draft.text) throw new Error('changed')
+      } else if (source.editor() !== editor || source.read() !== draft.text) throw new Error('changed')
       const item = items[0]
       if (open && action === 'accept' && matches.length > 1) {
         const text = draft.text.slice(0, item.start) + item.to + draft.text.slice(item.end)
@@ -158,7 +167,7 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
           : { ...m, start: m.start + delta, end: m.end + delta })
         resume.current = { text, version: scope.version, checked }
       }
-      const applied = 'state' in source ? applySelection(source.inputActions, draft, items) : applyTextSelection(source, items)
+      const applied = native ? applySelection(source.inputActions, draft, items) : applyTextSelection(source, items)
       if (!applied) throw new Error('changed')
       setOpen(false)
     } catch {
@@ -184,8 +193,12 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
   const title = `${t('review')} · ${count}`
   return <>
     <Tooltip label={title} side="top" portal>
-      <button type="button" className="dg-trigger" aria-label={title} aria-haspopup="dialog" aria-expanded={open}
+      <button type="button" ref={trigger} className="dg-trigger" aria-label={title} aria-expanded={open}
+        aria-controls={open ? name : undefined}
+        onKeyDown={event => { if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() } }}
         onMouseDown={e => e.preventDefault()} onClick={event => {
+          if (open) return close()
+          if (!editor.isConnected || (!native && (source.editor() !== editor || source.read() !== draft.text))) return notify(t('error'))
           keyboardOpen.current = event.detail === 0
           choose(new Set(matches.filter(item => item.preselect)))
           setOpen(true)
@@ -196,26 +209,28 @@ function Review({ scan, name, t, source, ignore, resume, notify }: {
         </svg><span>{t('review')}</span>{count}
       </button>
     </Tooltip>
-    {editor && !open && <Hover editor={editor} ranges={ranges}>{item => <>
+    {native && !open && <Hover editor={editor} ranges={ranges}>{item => <>
       <div className="dg-pair"><span>{item.from} → <strong>{item.to}</strong></span> <small>{t(item.source)}</small></div>
       {actions(item)}
     </>}</Hover>}
-    <Modal open={open} className="dg-review" title={title} closeLabel={t('close')}
-      onClose={() => { running.current?.abort(); setOpen(false) }}
-      footer={<>
-        {count > 1 && <Button disabled={busy} onClick={() => choose(new Set(selected.size === count ? [] : matches))}>
-          {t(selected.size === count ? 'clear' : 'select')}
-        </Button>}
-        <Button variant="primary" disabled={!selected.size || busy}
-          onClick={() => void commit(matches.filter(item => selected.has(item)))}>{t('apply')} · {selected.size}</Button>
-      </>}>
-      {error && <div role="alert" className="dg-error">{t('error')}</div>}
+    {open && <InPlaceReview editor={editor} trigger={trigger} id={name} label={title} hint={t('hint')}
+      keyboard={keyboardOpen.current} onClose={close} onReviewChange={native ? undefined : source.onReviewChange}>
+      {error && <div className="dg-error" role="alert">{t('error')}</div>}
       <InlineTermReview text={draft.text} items={matches} disabled={busy} autoFocus={keyboardOpen.current}
         previousLabel={t('previousTerm')} nextLabel={t('nextTerm')} source={item => t(item.source)}
         renderContext={value => value.replace(/\ufffc+/gu, '…')} isSelected={item => selected.has(item)} onToggle={toggle}>
-        {actions}
+        {item => <>
+          {actions(item)}
+          <div className="dg-batch">
+            {count > 1 && <Button size="sm" disabled={busy} onClick={() => choose(new Set(selected.size === count ? [] : matches))}>
+              {t(selected.size === count ? 'clear' : 'select')}
+            </Button>}
+            <Button size="sm" onClick={close}>{t('close')}</Button>
+            <Button size="sm" variant="primary" disabled={!selected.size || busy}
+              onClick={() => void commit(matches.filter(item => selected.has(item)))}>{t('apply')} · {selected.size}</Button>
+          </div>
+        </>}
       </InlineTermReview>
-      <small className="dg-hint">{t('hint')}</small>
-    </Modal>
+    </InPlaceReview>}
   </>
 }

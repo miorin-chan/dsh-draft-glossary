@@ -51,6 +51,8 @@ export interface TextEditor {
   contextId: string
   workspaceId: string | null
   text: string
+  editor(): HTMLElement | null
+  onReviewChange?(open: boolean): void
   read(): string | undefined
   replace(expected: string, next: string): boolean
 }
@@ -74,7 +76,7 @@ export function planEdits(text: string, selected: readonly TermMatch[]) {
 
 // Plain text editors own the final compare-and-replace, including selection,
 // length limits and undo. Submit a whole batch in one call even across lines.
-export function applyTextSelection(editor: TextEditor, selected: readonly TermMatch[]) {
+export function applyTextSelection(editor: Pick<TextEditor, 'text' | 'read' | 'replace'>, selected: readonly TermMatch[]) {
   const { text } = editor
   if (editor.read() !== text) return false
   const edits = planEdits(text, selected)
