@@ -373,9 +373,9 @@ await runDisposableWebProfile({
       const tip = await page.eval(`document.querySelector('[role="tooltip"]')?.innerText ?? ''`)
       assert.ok(tip.includes('github') && tip.includes('基础词库'), `unexpected tooltip: ${tip}`)
       // Adopt the optional alias and revert the first GitHub occurrence.
-      await click(bySel(`Array.from(document.querySelectorAll('${editSpan}'))[4]`))
+      await click(`Array.from(document.querySelectorAll('${editSpan}'))[4]`)
       await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText)}`)
-      await click(bySel(`document.querySelector('${editSpan}')`))
+      await click(`document.querySelector('${editSpan}')`)
       await page.waitFor(`document.querySelector('${editor}').textContent === ${JSON.stringify(allAppliedText.replace('GitHub', 'github'))}`)
       // Keyboard toggle via Tab + Enter / Space must not submit the message.
       await page.eval(`document.querySelector('${editSpan}').focus()`)
