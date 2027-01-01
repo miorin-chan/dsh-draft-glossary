@@ -283,7 +283,8 @@ test('registerGlossary exposes miorin/glossary/resolve only while active and dis
       return () => {}
     },
   })
-  const mounted = await ctx.plugin({ apply: registerGlossary }, { baseEnabled: true, paths: [dirA] })
+  const mounted = ctx.plugin({ apply: registerGlossary }, { baseEnabled: true, paths: [dirA] })
+  await mounted
   assert.deepEqual(autoConfigured, { auto: false })
 
   const req: GlossaryRequest = { sessionId: 's-a', acronyms: true, references: false, dictation: true }

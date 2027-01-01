@@ -46,9 +46,10 @@ function fixture(t: TestContext) {
     },
   })
   async function mount() {
-    const plugin = await ctx.inject(['workspaceRegistry'], watchSharing)
+    const plugin = ctx.inject(['workspaceRegistry'], watchSharing)
+    await plugin.settle()
     await setImmediate()
-    return plugin
+    return { dispose: () => plugin.dispose() }
   }
   function change(id: string, ...paths: string[]) {
     directories.set(id, paths)
