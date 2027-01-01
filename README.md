@@ -20,14 +20,17 @@ The plugin appears as **Draft glossary**.
 
 ## Reviewing a draft
 
-Type `check the project on github` and click **Review terms** to see the suggestion and its source.
-In the preview, click the highlighted term in the sentence to switch between `github` and `GitHub`.
+In a native conversation, ACP, or Sideby Note, type `check the project on github`.
+Click **Review terms** in the toolbar. On narrow screens, look for the icon and suggestion count.
+The original and suggested spellings appear side by side in the input.
+Click the pair to switch between `github` and `GitHub`.
 By default, the preview fixes capitalization, joins standard acronyms (such as `A P I → API`)
 and leaves aliases as written.
 
 If there are several suggestions, use the arrow keys or the previous and next buttons to move between them.
 Moving the focus keeps your choices intact. Press Enter or Space to switch spellings.
-Esc closes the preview without applying pending changes.
+Press Esc, click **Close**, or click the count again to resume editing without applying pending changes.
+If you are comparing a refined passage, finish that comparison to see the term count again.
 
 Click **Apply** to update the draft with your choices.
 **Select all** includes every suggestion. **Clear selection** keeps all original spellings.

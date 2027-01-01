@@ -13,7 +13,7 @@ Host 的 `POST /api/draft-glossary` 按会话解析词库（见[作用域与只�
 
 当前 DSH 用两套 UTF-16 坐标表示引用。`draft` 展开成剪贴板文字，`insertText` 把每个芯片计为一个位置。
 插件只读当前输入栏的 `[data-composer-input]` 节点，按段核对展开文字，将引用和引文排除在匹配与替换之外。
-通过 DOM Range 与 CSS Custom Highlight 标记原文，不插入节点，也不改写选区。
+编辑时通过 DOM Range 与 CSS Custom Highlight 标记原文，不向可编辑内容插入节点，也不改写选区。
 浏览器缺少高亮或悬停能力时仍可点计数按钮。无法核对投影、出现未知装饰节点或处于命令状态时跳过校对。
 宿主升级时应复核输入框标记、引用投影和插入坐标。
 
@@ -22,6 +22,17 @@ Host 的 `POST /api/draft-glossary` 按会话解析词库（见[作用域与只�
 多段编辑没有单一事务，某段被宿主拒绝时停止后续操作，已经写入的段落可用编辑器撤销。
 忽略记录仅在当前输入栏内存中保留，按未变的前后缀追踪同一处写法。
 清空草稿或卸载输入栏会清除记录。
+
+## 原位校对
+
+原生会话、ACP 和纯文本工厂共用 `InPlaceReview`。
+点计数按钮时，组件通过宿主的 React portal 在当前编辑器前紧邻的位置渲染 `[data-term-review]`，
+暂时收起原节点，保留草稿和编辑器状态。
+校对按钮和原文都在当前输入框内。切换写法只改预览，点「采用」或「应用」才写回。
+按 Esc、关闭或再次点入口会收起对照。鼠标打开后焦点回到编辑器，键盘打开后回到仍存在的入口。
+同一输入框一次只展示一份对照。原生输入框的润色处理中或已展开听写对照时，收起术语入口。
+校对期间暂停同一输入框的润色和对照入口。
+词库设置和共享授权仍沿用各自的确认流程。
 
 ## 自建纯文本输入框
 
@@ -39,6 +50,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
         contextId: string
         workspaceId: string | null
         text: string
+        editor(): HTMLElement | null
+        onReviewChange?(open: boolean): void
         read(): string | undefined
         replace(expected: string, next: string): boolean
       }
@@ -46,8 +59,17 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
 }
 
-renderFactorySlot('dsh-draft-glossary.review', { contextId, workspaceId, text, read, replace }, { fallback: null })
+renderFactorySlot('dsh-draft-glossary.review', {
+  contextId, workspaceId, text, read, replace,
+  editor: () => inputRef.current,
+  onReviewChange: setReviewingTerms,
+}, { fallback: null })
 ```
+
+`editor()` 必须返回当前编辑节点，节点未挂载或上下文失效时返回 `null`。
+接入方升级时需同步提供此方法。校对期间保留原节点，避免把预览按钮放进可编辑内容。
+可用 `onReviewChange` 在展开和收起时暂停或恢复表单提交、录音及测高。
+带键盘快捷键的表单应把校对区内的 Enter 和 Esc 留给校对控件处理。
 
 `contextId` 标识当前草稿。切换上下文或工作区时重新挂载，清空旧选择和忽略记录。
 `workspaceId` 填写草稿所属工作区的 ID，全局填写 `null`，归属尚未确定时暂缓挂载。
